@@ -54,6 +54,9 @@ def build_server_command(cfg: ServerConfig, token: str, include_auth_arg: bool =
     ]
     if include_auth_arg and token:
         cmd.append(f"-AuthToken={token}")
+    if str(cfg.rcon_password).strip():
+        cmd.append(f"-RconPassword={cfg.rcon_password}")
+        cmd.append(f"-RconPort={cfg.rcon_port}")
     if cfg.extra_launch_args.strip():
         cmd.extend(cfg.extra_launch_args.split())
     return cmd

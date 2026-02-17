@@ -12,6 +12,16 @@ def test_redact_long_flag():
     assert "***REDACTED***" in redact_sensitive(text)
 
 
+def test_redact_rcon_password_flag():
+    text = "-RconPassword=mysecret"
+    assert "***REDACTED***" in redact_sensitive(text)
+
+
+def test_redact_mcrcon_password_flag():
+    text = "mcrcon -H 127.0.0.1 -P 27015 -p mysecret status"
+    assert "***REDACTED***" in redact_sensitive(text)
+
+
 def test_redact_jwt_like_token():
     text = "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signaturevalue"
     assert "***REDACTED.JWT***" in redact_sensitive(text)

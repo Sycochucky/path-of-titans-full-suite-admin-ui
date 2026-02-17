@@ -114,7 +114,7 @@ def build_start_bat(cfg: ServerConfig) -> str:
     cmd = (
         rf"%INSTALL_DIR%\PathOfTitans\Binaries\Win64\PathOfTitansServer-Win64-Shipping.exe "
         rf"%SERVER_MAP% -Port={cfg.port} -BranchKey=%BETA_BRANCH% -log "
-        rf"-ServerGUID=%SERVER_GUID% -Database=%DATABASE%"
+        rf"-ServerGUID=%SERVER_GUID% -Database=%DATABASE% %RCON_ARGS%"
     )
     if cfg.extra_launch_args:
         cmd += f" {cfg.extra_launch_args}"
@@ -126,6 +126,10 @@ def build_start_bat(cfg: ServerConfig) -> str:
             f"SET SERVER_GUID={cfg.server_guid}",
             f"SET SERVER_MAP={(str(cfg.server_map).strip() or 'Gondwa')}",
             f"SET DATABASE={cfg.database}",
+            f"SET RCON_PORT={cfg.rcon_port}",
+            f"SET RCON_PASSWORD={cfg.rcon_password}",
+            "SET RCON_ARGS=",
+            'IF NOT "%RCON_PASSWORD%"=="" SET RCON_ARGS=-RconPassword=%RCON_PASSWORD% -RconPort=%RCON_PORT%',
             'IF "%AG_AUTH_TOKEN%"=="" (',
             "  echo ERROR: AG_AUTH_TOKEN is not set.",
             "  echo Set it from the app: Quick Start - Save Token To Env",

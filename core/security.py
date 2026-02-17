@@ -13,7 +13,9 @@ _TOKEN_TRUNCATED_LEN: Final[int] = 1023
 
 def redact_sensitive(text: str) -> str:
     text = re.sub(r"(-AuthToken=)(\S+)", r"\1***REDACTED***", text, flags=re.IGNORECASE)
+    text = re.sub(r"(-RconPassword=)(\S+)", r"\1***REDACTED***", text, flags=re.IGNORECASE)
     text = re.sub(r"(--auth-token\s+)(\S+)", r"\1***REDACTED***", text, flags=re.IGNORECASE)
+    text = re.sub(r"(-p\s+)(\S+)", r"\1***REDACTED***", text, flags=re.IGNORECASE)
     text = re.sub(r"(AG_AUTH_TOKEN=)(\S+)", r"\1***REDACTED***", text, flags=re.IGNORECASE)
     # Mask JWT-like tokens even when they appear outside known CLI flags.
     text = re.sub(

@@ -27,7 +27,9 @@ Production-style Windows desktop manager for Path of Titans dedicated servers, f
 - `Config Catalog`
 - `Raw INI Studio`
 - `Operations`
-- `Service Manager`
+- `Server Management`
+- `RCON`
+- `Database`
 - `Logs & Export`
 - `Profiles & Backups`
 

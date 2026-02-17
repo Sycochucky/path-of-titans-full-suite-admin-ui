@@ -21,6 +21,7 @@ import customtkinter as ctk
 from core.config_model import ConfigKeyDefinition, ProfileMetadata, SCHEMA_VERSION, ServerConfig, load_state, now_iso, save_state
 from core.command_builder import build_server_command, build_update_command, resolve_token_for_command
 from core.diagnostics import check_port_usage, run_diagnostics
+from core.database_manager import apply_guided_edit, backup_json_file, discover_local_json_records, inspect_remote_database_config, load_json_record
 from core.file_writer import (
     build_start_bat,
     cfg_dir,
@@ -35,6 +36,7 @@ from core.mod_catalog import ModCatalogEntry, catalog_categories, filter_entries
 from core.mod_catalog import summarize_mod_issues
 from core.process_runner import ProcessRunner
 from core.recovery import RecoveryManager
+from core.rcon_client import ensure_mcrcon, run_mcrcon
 from core.runtime_controller import RuntimeAction, RuntimeController
 from core.security import (
     is_probably_truncated_token,
@@ -49,6 +51,7 @@ from core.state_migrations import scrub_tokens_in_repo_profiles
 from core.task_scheduler import TaskScheduler
 from core.ui_math import compute_slider_steps
 from ui.tabs import (
+    build_database_tab,
     build_config_catalog_tab,
     build_gameplay_rules_tab,
     build_logs_export_tab,
@@ -56,9 +59,10 @@ from ui.tabs import (
     build_operations_tab,
     build_profiles_backups_tab,
     build_quick_start_tab,
+    build_rcon_tab,
     build_raw_ini_tab,
     build_runtime_control_tab,
-    build_service_manager_tab,
+    build_server_management_tab,
 )
 
 
@@ -156,6 +160,10 @@ class PotAdminApp(ctk.CTk):
         self.mode_var = tk.StringVar(value=self.cfg.ui_mode or "Simple")
         self.template_var = tk.StringVar(value="Realistic PvP Default")
         self.log_filter_var = tk.StringVar(value=self.cfg.log_filter or "All")
+        self.db_selected_file_var = tk.StringVar(value="(none)")
+        self.db_marks_var = tk.StringVar(value="")
+        self.db_growth_var = tk.StringVar(value="")
+        self.db_local_files: list[Path] = []
 
         self.status_token_var = tk.StringVar(value="Token: Missing")
         self.status_server_var = tk.StringVar(value="Server: Stopped")
@@ -181,6 +189,9 @@ class PotAdminApp(ctk.CTk):
         self.status_mode_lock_label = None
         self.status_recovery_label = None
         self.quick_help_collapsed = False
+        self.rcon_output_box = None
+        self.db_output_box = None
+        self.db_file_menu = None
 
         self.log_history: list[tuple[str, str, str]] = []
         self.runtime = RuntimeController(max_retries=int(self.cfg.auto_heal_max_retries or 2))
@@ -313,7 +324,9 @@ class PotAdminApp(ctk.CTk):
             "Config Catalog",
             "Raw INI Studio",
             "Operations",
-            "Service Manager",
+            "Server Management",
+            "RCON",
+            "Database",
             "Logs & Export",
             "Profiles & Backups",
         ]:
@@ -325,7 +338,9 @@ class PotAdminApp(ctk.CTk):
         build_config_catalog_tab(self, self.tabs.tab("Config Catalog"))
         build_raw_ini_tab(self, self.tabs.tab("Raw INI Studio"))
         build_operations_tab(self, self.tabs.tab("Operations"))
-        build_service_manager_tab(self, self.tabs.tab("Service Manager"))
+        build_server_management_tab(self, self.tabs.tab("Server Management"))
+        build_rcon_tab(self, self.tabs.tab("RCON"))
+        build_database_tab(self, self.tabs.tab("Database"))
         build_logs_export_tab(self, self.tabs.tab("Logs & Export"))
         build_profiles_backups_tab(self, self.tabs.tab("Profiles & Backups"))
 
@@ -1502,6 +1517,177 @@ class PotAdminApp(ctk.CTk):
         for line in hits[:120]:
             self.ops_box.insert("end", line + "\n")
         self.log("success", f"[ports] {len(hits)} matching rows")
+
+    def ensure_mcrcon_tool(self) -> None:
+        self._pull_cfg_from_ui()
+        if str(self.cfg.mcrcon_path).strip():
+            path = Path(self.cfg.mcrcon_path).expanduser()
+            if path.exists():
+                self.log("success", f"[rcon] using configured mcrcon: {path}")
+                return
+        if not bool(self.cfg.mcrcon_auto_manage):
+            self.present_action_error(
+                ActionError(
+                    code="mcrcon_missing",
+                    summary="mcrcon path is not set or missing.",
+                    next_action="Enable auto-manage or set valid mcrcon path.",
+                )
+            )
+            return
+        try:
+            path = ensure_mcrcon(self.cfg.install_dir, self.cfg.mcrcon_path)
+            self.vars["mcrcon_path"].set(str(path))
+            self._pull_cfg_from_ui()
+            save_state(STATE_FILE, self.cfg)
+            self.log("success", f"[rcon] mcrcon ready: {path}")
+        except Exception as exc:
+            self.present_action_error(
+                ActionError(
+                    code="mcrcon_download_failed",
+                    summary="Unable to prepare mcrcon tool.",
+                    next_action="Check network access or set mcrcon path manually.",
+                    detail=str(exc),
+                )
+            )
+
+    def _append_rcon_output(self, text: str) -> None:
+        if self.rcon_output_box is None:
+            return
+        self.rcon_output_box.insert("end", text)
+        self.rcon_output_box.see("end")
+
+    def test_rcon_connection(self) -> None:
+        self.vars["rcon_last_command"].set("help")
+        self.send_rcon_command()
+
+    def send_rcon_command(self) -> None:
+        self._pull_cfg_from_ui()
+        command = str(self.cfg.rcon_last_command or "").strip()
+        if not command:
+            self.present_action_error(
+                ActionError(
+                    code="rcon_command_missing",
+                    summary="RCON command field is empty.",
+                    next_action="Enter command and retry.",
+                )
+            )
+            return
+        if not str(self.cfg.rcon_password or "").strip():
+            self.present_action_error(
+                ActionError(
+                    code="rcon_password_missing",
+                    summary="RCON password is required.",
+                    next_action="Set Source RCON password in Runtime/RCON tab.",
+                )
+            )
+            return
+        self.ensure_mcrcon_tool()
+        self._pull_cfg_from_ui()
+        if not str(self.cfg.mcrcon_path).strip():
+            return
+        self._append_rcon_output(f"$ mcrcon <redacted> {command}\n")
+        try:
+            result = run_mcrcon(
+                self.cfg.mcrcon_path,
+                self.cfg.rcon_host,
+                int(self.cfg.rcon_port),
+                self.cfg.rcon_password,
+                command,
+                int(self.cfg.rcon_timeout_sec or 5),
+            )
+            if result.stdout.strip():
+                self._append_rcon_output(result.stdout.strip() + "\n")
+            if result.stderr.strip():
+                self._append_rcon_output("[stderr] " + result.stderr.strip() + "\n")
+            if result.returncode == 0:
+                self.log("success", f"[rcon] command ok: {command}")
+            else:
+                self.log("error", f"[rcon] command failed ({result.returncode}): {command}")
+        except Exception as exc:
+            self.log("error", f"[rcon] command failed: {exc}")
+            self._append_rcon_output(f"[error] {exc}\n")
+
+    def clear_rcon_output(self) -> None:
+        if self.rcon_output_box is not None:
+            self.rcon_output_box.delete("1.0", "end")
+
+    def _append_db_output(self, text: str) -> None:
+        if self.db_output_box is None:
+            return
+        self.db_output_box.insert("end", text)
+        self.db_output_box.see("end")
+
+    def _refresh_db_file_menu(self) -> None:
+        if self.db_file_menu is None:
+            return
+        values = [str(p) for p in self.db_local_files] or ["(none)"]
+        self.db_file_menu.configure(values=values)
+        if self.db_selected_file_var.get() not in values:
+            self.db_selected_file_var.set(values[0])
+
+    def db_scan_local(self) -> None:
+        self._pull_cfg_from_ui()
+        self.db_local_files = discover_local_json_records(self.cfg.install_dir)
+        self._refresh_db_file_menu()
+        self._append_db_output(f"[scan] found {len(self.db_local_files)} json file(s)\n")
+        self.log("info", f"[db] local scan found {len(self.db_local_files)} file(s)")
+
+    def db_load_record(self) -> None:
+        selected = self.db_selected_file_var.get().strip()
+        if not selected or selected == "(none)":
+            self._append_db_output("[load] no file selected\n")
+            return
+        try:
+            payload = load_json_record(Path(selected))
+            preview = json.dumps(payload, indent=2, ensure_ascii=True)
+            if len(preview) > 4000:
+                preview = preview[:4000] + "\n... (truncated)"
+            self._append_db_output(f"[load] {selected}\n{preview}\n")
+            self.log("success", "[db] record loaded")
+        except Exception as exc:
+            self.log("error", f"[db] load failed: {exc}")
+            self._append_db_output(f"[error] {exc}\n")
+
+    def db_apply_guided_edit(self) -> None:
+        self._pull_cfg_from_ui()
+        if str(self.cfg.database).strip().lower() != "local":
+            self._append_db_output("[edit] remote mode is read-only in this UI\n")
+            return
+        selected = self.db_selected_file_var.get().strip()
+        if not selected or selected == "(none)":
+            self._append_db_output("[edit] no file selected\n")
+            return
+        marks_raw = self.db_marks_var.get().strip()
+        growth_raw = self.db_growth_var.get().strip()
+        marks = int(marks_raw) if marks_raw else None
+        growth = float(growth_raw) if growth_raw else None
+        try:
+            result = apply_guided_edit(Path(selected), marks=marks, growth=growth)
+            self._append_db_output(f"[edit] updated {selected}\n")
+            self._append_db_output(f"[edit] backup: {result['backup_path']}\n")
+            self.log("success", "[db] guided edit applied")
+        except Exception as exc:
+            self.log("error", f"[db] edit failed: {exc}")
+            self._append_db_output(f"[error] {exc}\n")
+
+    def db_backup_now(self) -> None:
+        selected = self.db_selected_file_var.get().strip()
+        if not selected or selected == "(none)":
+            self._append_db_output("[backup] no file selected\n")
+            return
+        try:
+            backup = backup_json_file(Path(selected))
+            self._append_db_output(f"[backup] {backup}\n")
+            self.log("success", f"[db] backup created: {backup.name}")
+        except Exception as exc:
+            self.log("error", f"[db] backup failed: {exc}")
+            self._append_db_output(f"[error] {exc}\n")
+
+    def db_run_remote_diagnostics(self) -> None:
+        self._pull_cfg_from_ui()
+        for line in inspect_remote_database_config(self.cfg, os.environ):
+            self._append_db_output(f"[remote] {line}\n")
+        self.log("info", "[db] remote diagnostics complete")
 
     def create_restart_task(self) -> None:
         self._pull_cfg_from_ui()

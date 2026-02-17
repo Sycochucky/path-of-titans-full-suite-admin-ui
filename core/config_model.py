@@ -79,6 +79,14 @@ class ServerConfig:
     rcon_host: str = "127.0.0.1"
     rcon_port: int = 27015
     rcon_password: str = ""
+    mcrcon_path: str = ""
+    mcrcon_auto_manage: bool = True
+    rcon_timeout_sec: int = 5
+    rcon_last_command: str = ""
+    database_cache_host: str = ""
+    database_cache_port: int = 6379
+    database_cache_password: str = ""
+    database_player_id_filter: str = ""
     ui_mode: str = "Simple"
     use_raw_ini: bool = False
     raw_game_ini: str = ""
@@ -126,6 +134,16 @@ def migrate_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "write_backup_each",
     }:
         merged["auto_heal_write_policy"] = "write_once_backup_once"
+    if not isinstance(merged.get("mcrcon_auto_manage"), bool):
+        merged["mcrcon_auto_manage"] = True
+    try:
+        merged["database_cache_port"] = int(merged.get("database_cache_port", 6379) or 6379)
+    except Exception:
+        merged["database_cache_port"] = 6379
+    try:
+        merged["rcon_timeout_sec"] = max(1, int(merged.get("rcon_timeout_sec", 5) or 5))
+    except Exception:
+        merged["rcon_timeout_sec"] = 5
     return merged
 
 

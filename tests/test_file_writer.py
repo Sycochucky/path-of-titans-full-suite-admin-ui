@@ -32,3 +32,10 @@ def test_start_bat_has_legacy_port_first_launch_uses_line_scanner():
         r"-Port=7777 -BranchKey=%BETA_BRANCH%\n"
     )
     assert start_bat_has_legacy_port_first_launch(legacy) is True
+
+
+def test_build_start_bat_includes_rcon_args_when_password_set():
+    text = build_start_bat(ServerConfig(rcon_password="abc123", rcon_port=29015))
+    assert "SET RCON_PASSWORD=abc123" in text
+    assert "SET RCON_PORT=29015" in text
+    assert "RCON_ARGS=-RconPassword=%RCON_PASSWORD% -RconPort=%RCON_PORT%" in text

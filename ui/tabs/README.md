@@ -9,7 +9,9 @@ The full-suite app uses dedicated tab builders from this folder:
 - `config_catalog_tab.py`
 - `raw_ini_tab.py`
 - `operations_tab.py`
-- `service_manager_tab.py`
+- `server_management_tab.py`
+- `rcon_tab.py`
+- `database_tab.py`
 - `logs_export_tab.py`
 - `profiles_backups_tab.py`
 

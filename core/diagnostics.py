@@ -101,6 +101,16 @@ def run_diagnostics(cfg: ServerConfig) -> list[DiagnosticResult]:
             remediation="Set an RCON port between 1 and 65535.",
         )
     )
+    rcon_pwd_ok = bool(str(cfg.rcon_password or "").strip())
+    out.append(
+        DiagnosticResult(
+            "RCON password",
+            rcon_pwd_ok,
+            "configured" if rcon_pwd_ok else "missing",
+            severity="warn" if not rcon_pwd_ok else "info",
+            remediation="Set RCON password for Source RCON command management.",
+        )
+    )
     out.append(
         DiagnosticResult(
             "Restart time format",
@@ -139,6 +149,37 @@ def run_diagnostics(cfg: ServerConfig) -> list[DiagnosticResult]:
     out.append(_check_service(cfg.service_name))
     out.append(_check_firewall_port(cfg.port))
     out.append(_check_firewall_port(cfg.rcon_port))
+    if str(cfg.database).strip().lower() == "remote":
+        cache_host = str(getattr(cfg, "database_cache_host", "") or "").strip()
+        cache_pwd = str(getattr(cfg, "database_cache_password", "") or "").strip()
+        cache_port = int(getattr(cfg, "database_cache_port", 6379) or 6379)
+        out.append(
+            DiagnosticResult(
+                "DatabaseCache host",
+                bool(cache_host),
+                cache_host or "missing",
+                severity="warn" if not cache_host else "info",
+                remediation="Configure database cache host for remote mode.",
+            )
+        )
+        out.append(
+            DiagnosticResult(
+                "DatabaseCache password",
+                bool(cache_pwd),
+                "configured" if cache_pwd else "missing",
+                severity="warn" if not cache_pwd else "info",
+                remediation="Configure database cache password for remote mode.",
+            )
+        )
+        out.append(
+            DiagnosticResult(
+                "DatabaseCache port",
+                1 <= cache_port <= 65535,
+                str(cache_port),
+                severity="warn" if not (1 <= cache_port <= 65535) else "info",
+                remediation="Set database cache port between 1 and 65535.",
+            )
+        )
     return out
 
 

@@ -28,6 +28,13 @@ def test_update_command_uses_install_dir_for_executable():
     assert norm.endswith(r"\pot-server\alderongamescmd-win64.exe")
 
 
+def test_server_command_adds_rcon_flags_when_password_set():
+    cfg = ServerConfig(rcon_password="secret", rcon_port=28015)
+    cmd = build_server_command(cfg, "token-value", include_auth_arg=False)
+    assert "-RconPassword=secret" in cmd
+    assert "-RconPort=28015" in cmd
+
+
 def test_resolve_token_for_command_delegates_to_security_resolver(monkeypatch):
     monkeypatch.setattr("core.command_builder.resolve_auth_token", lambda _ui: "from-resolver")
     assert resolve_token_for_command("") == "from-resolver"
