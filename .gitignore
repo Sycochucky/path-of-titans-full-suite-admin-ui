@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+env/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Build / packaging
+build/
+dist/
+*.spec.bak
+*.egg-info/
+.coverage
+coverage.xml
+htmlcov/
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+Thumbs.db
+Desktop.ini
+
+# Local app runtime state (contains user machine settings / may include private server values)
+pot_server_gui_state.json
+profiles/
+mod_profiles/
+backups/
+
+# Local logs / debug scratch
+pot_admin_*.log
+*.log
+qc
+query

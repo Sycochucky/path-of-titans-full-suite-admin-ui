@@ -1,0 +1,36 @@
+[
+  {
+    "name": "Common Realistic PvP",
+    "description": "Balanced common modded dinos + QoL for realistic PvP.",
+    "mods": [
+      "UGC_KTO_DEINOSUCHUS",
+      "UGC_KTO_GIGANOTOSAURUS",
+      "UGC_KTO_ACROCANTHOSAURUS",
+      "UGC_DIVINE_BEASTS_PACK",
+      "UGC_QOL_TOOLSET"
+    ]
+  },
+  {
+    "name": "Arena Events",
+    "description": "Arena-focused setup with event mods.",
+    "mods": [
+      "UGC_ETIS_ARENA",
+      "UGC_ARENA_UTILS",
+      "UGC_KTO_GIGANOTOSAURUS"
+    ]
+  },
+  {
+    "name": "Everything Seed Pack",
+    "description": "Enable all catalog entries as a baseline.",
+    "mods": [
+      "UGC_KTO_DEINOSUCHUS",
+      "UGC_KTO_GIGANOTOSAURUS",
+      "UGC_KTO_ACROCANTHOSAURUS",
+      "UGC_DIVINE_BEASTS_PACK",
+      "UGC_OMEGA_DINOS",
+      "UGC_ETIS_ARENA",
+      "UGC_ARENA_UTILS",
+      "UGC_QOL_TOOLSET"
+    ]
+  }
+]

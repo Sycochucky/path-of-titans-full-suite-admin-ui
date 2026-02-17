@@ -1,0 +1,82 @@
+[
+  {
+    "id": "UGC_KTO_DEINOSUCHUS",
+    "name": "KTO Deinosuchus",
+    "category": "Aquatic",
+    "tags": ["realism", "dino"],
+    "maps": ["Gondwa", "Panjura"],
+    "status": "active",
+    "source": "local",
+    "notes": "Replace IDs as needed with your live catalog values."
+  },
+  {
+    "id": "UGC_KTO_GIGANOTOSAURUS",
+    "name": "KTO Giganotosaurus",
+    "category": "Carnivore",
+    "tags": ["realism", "pvp"],
+    "maps": ["Gondwa", "Panjura", "Etis"],
+    "status": "active",
+    "source": "local",
+    "notes": ""
+  },
+  {
+    "id": "UGC_KTO_ACROCANTHOSAURUS",
+    "name": "KTO Acrocanthosaurus",
+    "category": "Carnivore",
+    "tags": ["dino", "modded"],
+    "maps": ["Gondwa", "Panjura"],
+    "status": "active",
+    "source": "local",
+    "notes": ""
+  },
+  {
+    "id": "UGC_DIVINE_BEASTS_PACK",
+    "name": "Divine Beasts Pack",
+    "category": "Mixed Pack",
+    "tags": ["pack", "variety"],
+    "maps": ["Gondwa", "Panjura", "Etis"],
+    "status": "active",
+    "source": "local",
+    "notes": ""
+  },
+  {
+    "id": "UGC_OMEGA_DINOS",
+    "name": "Omega Dinosaurs",
+    "category": "Mixed Pack",
+    "tags": ["pack", "pvp"],
+    "maps": ["Gondwa", "Panjura"],
+    "status": "active",
+    "source": "local",
+    "notes": ""
+  },
+  {
+    "id": "UGC_ETIS_ARENA",
+    "name": "Etis Arena",
+    "category": "Arena",
+    "tags": ["arena", "events", "pvp"],
+    "maps": ["Etis"],
+    "status": "active",
+    "source": "local",
+    "notes": "Arena event map/support mod."
+  },
+  {
+    "id": "UGC_ARENA_UTILS",
+    "name": "Arena Utilities",
+    "category": "Arena",
+    "tags": ["arena", "utility"],
+    "maps": ["Etis", "Gondwa"],
+    "status": "active",
+    "source": "local",
+    "notes": ""
+  },
+  {
+    "id": "UGC_QOL_TOOLSET",
+    "name": "QoL Toolset",
+    "category": "Utility",
+    "tags": ["qol", "admin"],
+    "maps": ["Gondwa", "Panjura", "Etis"],
+    "status": "active",
+    "source": "local",
+    "notes": ""
+  }
+]
