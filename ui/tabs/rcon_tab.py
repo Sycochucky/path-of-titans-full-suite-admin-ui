@@ -34,5 +34,16 @@ def build_rcon_tab(app, tab) -> None:
     ctk.CTkLabel(cmd_row, text="Command", width=210, anchor="w").pack(side="left", padx=(0, 8))
     ctk.CTkEntry(cmd_row, textvariable=app.vars["rcon_last_command"]).pack(fill="x", expand=True)
 
+    preset_row = ctk.CTkFrame(form, fg_color="transparent")
+    preset_row.pack(fill="x", pady=6)
+    ctk.CTkLabel(preset_row, text="Preset Command", width=210, anchor="w").pack(side="left", padx=(0, 8))
+    app.rcon_preset_menu = ctk.CTkOptionMenu(
+        preset_row,
+        variable=app.rcon_preset_var,
+        values=app.rcon_presets,
+        command=lambda value: app.apply_rcon_preset(value),
+    )
+    app.rcon_preset_menu.pack(fill="x", expand=True)
+
     app.rcon_output_box = ctk.CTkTextbox(tab)
     app.rcon_output_box.grid(row=2, column=0, sticky="nsew", padx=14, pady=(0, 14))

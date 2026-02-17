@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -8,7 +9,8 @@ from pathlib import Path
 
 
 MCRCON_CANDIDATE_URLS = [
-    "https://github.com/Tiiffi/mcrcon/releases/latest/download/mcrcon-windows-x86-64.zip",
+    "https://github.com/Tiiffi/mcrcon/releases/latest/download/mcrcon-v0.7.2-win64.zip",
+    "https://github.com/Tiiffi/mcrcon/releases/latest/download/mcrcon-win64.zip",
     "https://github.com/Tiiffi/mcrcon/releases/latest/download/mcrcon.exe",
 ]
 
@@ -22,6 +24,26 @@ def _resolve_existing(configured_path: str, install_dir: str) -> Path | None:
     local_tool = install / "tools" / "mcrcon.exe"
     if local_tool.exists():
         return local_tool
+    path_hit = shutil.which("mcrcon")
+    if path_hit:
+        return Path(path_hit)
+    if os.name == "nt":
+        try:
+            probe = subprocess.run(
+                ["where", "mcrcon"],
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if probe.returncode == 0:
+                for raw in probe.stdout.splitlines():
+                    candidate = Path(raw.strip())
+                    if candidate.exists():
+                        return candidate
+        except Exception:
+            pass
     return None
 
 

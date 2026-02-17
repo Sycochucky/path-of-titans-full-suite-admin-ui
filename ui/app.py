@@ -110,6 +110,18 @@ UI = {
 }
 
 UGC_INVALID_RE = re.compile(r"Invalid UGCDetails for Mod Id:\s*(UGC_[A-Za-z0-9_-]+)", re.IGNORECASE)
+RCON_PRESET_COMMANDS = [
+    "help",
+    "listplayers",
+    "listadmins",
+    "save",
+    "announce Server restart in 5 minutes",
+    "whitelist add <AlderonId>",
+    "whitelist remove <AlderonId>",
+    "banplayer <AlderonId> <reason>",
+    "unbanplayer <AlderonId>",
+    "kickplayer <AlderonId>",
+]
 
 
 @dataclass
@@ -164,6 +176,8 @@ class PotAdminApp(ctk.CTk):
         self.db_marks_var = tk.StringVar(value="")
         self.db_growth_var = tk.StringVar(value="")
         self.db_local_files: list[Path] = []
+        self.rcon_presets = list(RCON_PRESET_COMMANDS)
+        self.rcon_preset_var = tk.StringVar(value=self.rcon_presets[0])
 
         self.status_token_var = tk.StringVar(value="Token: Missing")
         self.status_server_var = tk.StringVar(value="Server: Stopped")
@@ -190,6 +204,7 @@ class PotAdminApp(ctk.CTk):
         self.status_recovery_label = None
         self.quick_help_collapsed = False
         self.rcon_output_box = None
+        self.rcon_preset_menu = None
         self.db_output_box = None
         self.db_file_menu = None
 
@@ -938,6 +953,7 @@ class PotAdminApp(ctk.CTk):
         self.vars["install_dir"].set(str(install))
         self._pull_cfg_from_ui()
         save_state(STATE_FILE, self.cfg)
+        self.install_service_if_needed(source="quick-setup")
         self.log("success", f"[quick-setup] prepared install directory: {install}")
         self._refresh_status()
 
@@ -1550,6 +1566,12 @@ class PotAdminApp(ctk.CTk):
                 )
             )
 
+    def apply_rcon_preset(self, value: str | None = None) -> None:
+        preset = (value or self.rcon_preset_var.get() or "").strip()
+        if not preset:
+            return
+        self.vars["rcon_last_command"].set(preset)
+
     def _append_rcon_output(self, text: str) -> None:
         if self.rcon_output_box is None:
             return
@@ -1732,6 +1754,57 @@ class PotAdminApp(ctk.CTk):
                 self.log("info", out.strip())
         except Exception as exc:
             self.log("error", f"[task] weekly update {exc}")
+
+    def _service_install_required_for_current_mode(self) -> bool:
+        mode = str(self.cfg.runtime_mode or "Hybrid Safe").strip()
+        last_mode = str(self.cfg.last_runtime_mode or "").strip().lower()
+        return mode == "Service Only" or last_mode == "service"
+
+    def scan_service_setup(self) -> None:
+        self._pull_cfg_from_ui()
+        required = self._service_install_required_for_current_mode()
+        self.log(
+            "info",
+            f"[service] scan mode={self.cfg.runtime_mode} last_mode={self.cfg.last_runtime_mode} required={'yes' if required else 'no'}",
+        )
+        found = self.service.discover_nssm()
+        if not found:
+            try:
+                found = self.service.ensure_nssm(self.cfg.install_dir)
+            except Exception as exc:
+                self.log("warn", f"[service] nssm bootstrap failed: {exc}")
+        if found:
+            self.vars["nssm_path"].set(found)
+            self.log("success", f"[service] nssm ready: {found}")
+        else:
+            self.log("warn", "[service] nssm not found")
+        try:
+            svc = self.service.status_details(self.cfg.service_name)
+            self.log("success", f"[service] {self.cfg.service_name} state={svc.state} startup={svc.startup_type or '-'}")
+        except FileNotFoundError:
+            self.log("warn", f"[service] {self.cfg.service_name} is not installed")
+        except Exception as exc:
+            self.log("warn", f"[service] status scan failed: {exc}")
+        if required:
+            self._set_action_status("Service mode detected.", "Install service if not present, then use Start Service.")
+        else:
+            self._set_action_status("Service scan complete.", "Runtime mode does not currently require service install.")
+
+    def install_service_if_needed(self, source: str = "manual") -> None:
+        self._pull_cfg_from_ui()
+        if not self._service_install_required_for_current_mode():
+            self.log("info", "[service] install-if-needed skipped (mode not service-driven)")
+            if source != "quick-setup":
+                self._set_action_status("Service install not required.", "Current runtime mode does not require service install.")
+            return
+        try:
+            svc = self.service.status_details(self.cfg.service_name)
+            self.log("info", f"[service] already installed ({svc.state})")
+            return
+        except Exception:
+            pass
+        self.log("warn", f"[service] auto-installing service from {source}")
+        self.install_service()
 
     def discover_nssm(self) -> None:
         self._pull_cfg_from_ui()

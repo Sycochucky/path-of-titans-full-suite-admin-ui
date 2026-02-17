@@ -27,8 +27,10 @@ def build_server_management_tab(app, tab) -> None:
         side="left", padx=(10, 8), pady=8
     )
     for text, cmd in [
+        ("Scan Service Setup", app.scan_service_setup),
         ("Discover NSSM", app.discover_nssm),
         ("Install Service", app.install_service),
+        ("Install If Needed", app.install_service_if_needed),
         ("Start Service", app.start_service),
         ("Stop Service", app.stop_service),
         ("Restart Service", app.restart_service),
