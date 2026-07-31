@@ -65,7 +65,9 @@ class RuntimeController:
 
     def _record(self, state: str, detail: str = "") -> None:
         self.state = state if state in RUNTIME_STATES else "FAILED"
-        self._timeline.append(RuntimeEvent(at=self._now(), state=self.state, detail=detail))
+        self._timeline.append(
+            RuntimeEvent(at=self._now(), state=self.state, detail=detail)
+        )
         if len(self._timeline) > 300:
             self._timeline = self._timeline[-300:]
 
@@ -113,7 +115,7 @@ class RuntimeController:
         return (not self.auth_locked) and self.retry_count < self.max_retries
 
     def _next_backoff(self) -> int:
-        return self.base_backoff_ms * (2 ** self.retry_count)
+        return self.base_backoff_ms * (2**self.retry_count)
 
     def validate_mode_lock(
         self,
@@ -123,7 +125,13 @@ class RuntimeController:
         action: str,
     ) -> tuple[bool, str]:
         mode = (runtime_mode or "Hybrid Safe").strip()
-        manual_actions = {"start", "restart", "update", "auto_heal_and_start", "pipeline"}
+        manual_actions = {
+            "start",
+            "restart",
+            "update",
+            "auto_heal_and_start",
+            "pipeline",
+        }
         service_actions = {"service_start", "service_restart", "service_install"}
         if action in manual_actions:
             if mode == "Service Only":
@@ -131,7 +139,9 @@ class RuntimeController:
                 self.set_mode_lock(reason)
                 return False, reason
             if service_running:
-                reason = "Service is running. Stop service first to use manual process mode."
+                reason = (
+                    "Service is running. Stop service first to use manual process mode."
+                )
                 self.set_mode_lock(reason)
                 return False, reason
         if action in service_actions:
@@ -140,11 +150,15 @@ class RuntimeController:
                 self.set_mode_lock(reason)
                 return False, reason
             if manual_running:
-                reason = "Manual server process is running. Stop it before service actions."
+                reason = (
+                    "Manual server process is running. Stop it before service actions."
+                )
                 self.set_mode_lock(reason)
                 return False, reason
         if mode == "Hybrid Safe" and service_running and manual_running:
-            reason = "Manual process and service are both running. Resolve conflict first."
+            reason = (
+                "Manual process and service are both running. Resolve conflict first."
+            )
             self.set_mode_lock(reason)
             return False, reason
         self.clear_mode_lock()
@@ -196,12 +210,22 @@ class RuntimeController:
 
     def on_process_exit(self, kind: str, code: int) -> list[RuntimeAction]:
         actions: list[RuntimeAction] = []
+        if self._intentional_stop_pending:
+            self._intentional_stop_pending = False
+            if kind == "update":
+                self.pending_start_after_update = False
+            self.transition("IDLE", "intentional stop completed")
+            return actions
         if kind == "update":
             if code == 0:
                 if self.pending_start_after_update and not self.auth_locked:
                     self.pending_start_after_update = False
                     self.transition("STARTING", "update completed; scheduling start")
-                    actions.append(RuntimeAction(action="start", delay_ms=400, reason="post-update start"))
+                    actions.append(
+                        RuntimeAction(
+                            action="start", delay_ms=400, reason="post-update start"
+                        )
+                    )
                 else:
                     self.transition("IDLE", "update completed")
                 return actions
@@ -209,31 +233,24 @@ class RuntimeController:
             if self.pending_start_after_update and self._can_retry():
                 delay = self._next_backoff()
                 self.retry_count += 1
-                self.transition("DEGRADED", f"{self.last_error} retrying update in {delay}ms")
-                actions.append(RuntimeAction(action="update", delay_ms=delay, reason="retry update"))
+                self.transition(
+                    "DEGRADED", f"{self.last_error} retrying update in {delay}ms"
+                )
+                actions.append(
+                    RuntimeAction(
+                        action="update", delay_ms=delay, reason="retry update"
+                    )
+                )
             else:
                 self.pending_start_after_update = False
                 self.transition("FAILED", self.last_error)
             return actions
         if kind == "server":
-            if self._intentional_stop_pending:
-                self._intentional_stop_pending = False
-                self.transition("IDLE", "intentional stop completed")
-                return actions
             if code == 0:
                 self.transition("IDLE", "server exited cleanly")
                 self.retry_count = 0
                 return actions
             self.last_error = f"Server exited with code {code}."
-            if self.auth_locked:
-                self.transition("FAILED", self.last_error)
-                return actions
-            if self._can_retry():
-                delay = self._next_backoff()
-                self.retry_count += 1
-                self.transition("DEGRADED", f"{self.last_error} retrying start in {delay}ms")
-                actions.append(RuntimeAction(action="start", delay_ms=delay, reason="retry start"))
-                return actions
             self.transition("FAILED", self.last_error)
             return actions
         self.transition("IDLE", f"{kind} exited ({code})")

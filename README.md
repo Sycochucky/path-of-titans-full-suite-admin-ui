@@ -76,7 +76,7 @@ py -3.12 .\pot_server_gui.py
 ## Security Model
 
 - Token source priority: `session field -> user env -> process env`
-- No auth token is persisted to `pot_server_gui_state.json` or profile JSON files
+- Auth token, RCON password, and remote database cache password are not persisted to `pot_server_gui_state.json` or profile JSON files
 - Logs and command previews redact token/JWT-like values
 - First-run migration sanitizes old leaked token fields in local state/profile files
 
@@ -96,6 +96,14 @@ py -3.12 .\pot_server_gui.py
 - `Ctrl+U`: run update
 - `Ctrl+Enter`: start server
 - `Ctrl+L`: clear logs
+
+## Developer Checks
+
+- Viewport smoke check for narrow-width layout regressions:
+
+```powershell
+python .\tools\ui_viewport_smoke.py
+```
 
 ## Packaging
 

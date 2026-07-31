@@ -35,13 +35,32 @@ def parse_mod_ids(mods_text: str) -> list[str]:
     return out
 
 
+def parse_extra_ini_lines(raw_text: str) -> list[str]:
+    lines: list[str] = []
+    for raw in (raw_text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith(";") or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            continue
+        lines.append(line)
+    return lines
+
+
 def build_game_ini(cfg: ServerConfig) -> str:
-    lines = [
+    session_lines = [
         "[/Script/PathOfTitans.IGameSession]",
         f"ServerName={cfg.server_name}",
         f"MaxPlayers={cfg.max_players}",
         f"ServerPassword={cfg.server_password}",
         f"ServerDiscord={cfg.server_discord}",
+        f"bServerAllowChat={bool_to_ini(cfg.server_allow_chat)}",
+        f"bServerNameTags={bool_to_ini(cfg.server_name_tags)}",
+        f"bServerFish={bool_to_ini(cfg.server_fish)}",
+        f"bServerWaterQualitySystem={bool_to_ini(cfg.server_water_quality_system)}",
+        f"bServerWaystones={bool_to_ini(cfg.server_waystones)}",
+        f"bServerHomeCaves={bool_to_ini(cfg.server_home_caves)}",
+        f"bServerWellRestedBuff={bool_to_ini(cfg.server_well_rested_buff)}",
         f"bServerFallDamage={bool_to_ini(cfg.fall_damage)}",
         f"bServerGrowth={bool_to_ini(cfg.growth)}",
         f"GlobalPassiveGrowthPerMinute={cfg.passive_growth_per_min}",
@@ -56,20 +75,30 @@ def build_game_ini(cfg: ServerConfig) -> str:
         f'CurveOverrides=(CurveName="Global.InCombatDuration",Values=({cfg.in_combat_duration}))',
         f"bServerGlobalChat={bool_to_ini(cfg.global_chat)}",
         f"bServerAutoRestart={bool_to_ini(cfg.auto_restart)}",
+        f"ServerDeadBodyTime={cfg.server_dead_body_time}",
+        f"ServerRespawnTime={cfg.server_respawn_time}",
+        f"ServerFootprintLifetime={cfg.server_footprint_lifetime}",
     ]
     if cfg.server_map:
-        lines.append(f"ServerMap={cfg.server_map}")
+        session_lines.append(f"ServerMap={cfg.server_map}")
+    session_lines.extend(parse_extra_ini_lines(cfg.extra_igamesession_ini))
+
+    mode_lines = [
+        "[/Script/PathOfTitans.IGameMode]",
+        f"ServerStartingTime={cfg.start_time}",
+        f"bServerDynamicTimeOfDay={bool_to_ini(cfg.dynamic_tod)}",
+        f"ServerDayLength={cfg.day_length}",
+        f"ServerNightLength={cfg.night_length}",
+        f"MaxGroupSize={cfg.max_group_size}",
+        f"MaxGroupLeaderCommunicationDistance={cfg.max_group_leader_communication_distance}",
+        f"bServerRestrictCarnivoreGrouping={bool_to_ini(cfg.restrict_carn_group)}",
+        f"bServerRestrictHerbivoreGrouping={bool_to_ini(cfg.restrict_herb_group)}",
+    ]
+    mode_lines.extend(parse_extra_ini_lines(cfg.extra_igamemode_ini))
+
+    lines = session_lines + [""] + mode_lines
     lines.extend(
         [
-            "",
-            "[/Script/PathOfTitans.IGameMode]",
-            f"ServerStartingTime={cfg.start_time}",
-            f"bServerDynamicTimeOfDay={bool_to_ini(cfg.dynamic_tod)}",
-            f"ServerDayLength={cfg.day_length}",
-            f"ServerNightLength={cfg.night_length}",
-            f"MaxGroupSize={cfg.max_group_size}",
-            f"bServerRestrictCarnivoreGrouping={bool_to_ini(cfg.restrict_carn_group)}",
-            f"bServerRestrictHerbivoreGrouping={bool_to_ini(cfg.restrict_herb_group)}",
             "",
             "[BattlEye]",
             f"bEnabled={bool_to_ini(cfg.battl_eye)}",
@@ -179,18 +208,28 @@ def write_all(cfg: ServerConfig) -> dict[str, Path]:
     save_path = saved_dir(cfg)
     save_path.mkdir(parents=True, exist_ok=True)
 
-    game_text = cfg.raw_game_ini if (cfg.use_raw_ini and cfg.raw_game_ini.strip()) else build_game_ini(cfg)
+    game_text = (
+        cfg.raw_game_ini
+        if (cfg.use_raw_ini and cfg.raw_game_ini.strip())
+        else build_game_ini(cfg)
+    )
     gus_text = (
         cfg.raw_gameusersettings_ini
         if (cfg.use_raw_ini and cfg.raw_gameusersettings_ini.strip())
         else build_gameusersettings_ini(cfg)
     )
     (cfg_path / "Game.ini").write_text(game_text.strip() + "\n", encoding="utf-8")
-    (cfg_path / "GameUserSettings.ini").write_text(gus_text.strip() + "\n", encoding="utf-8")
+    (cfg_path / "GameUserSettings.ini").write_text(
+        gus_text.strip() + "\n", encoding="utf-8"
+    )
     (install / "Update.bat").write_text(build_update_bat(cfg), encoding="utf-8")
     (install / "Start.bat").write_text(build_start_bat(cfg), encoding="utf-8")
-    (save_path / "MOTD.txt").write_text((cfg.motd_text or "").strip() + "\n", encoding="utf-8")
-    (save_path / "Rules.txt").write_text((cfg.rules_text or "").strip() + "\n", encoding="utf-8")
+    (save_path / "MOTD.txt").write_text(
+        (cfg.motd_text or "").strip() + "\n", encoding="utf-8"
+    )
+    (save_path / "Rules.txt").write_text(
+        (cfg.rules_text or "").strip() + "\n", encoding="utf-8"
+    )
     return {
         "game_ini": cfg_path / "Game.ini",
         "gus_ini": cfg_path / "GameUserSettings.ini",
@@ -202,7 +241,9 @@ def write_all(cfg: ServerConfig) -> dict[str, Path]:
 
 
 def preview_diff(target: Path, pending: str) -> str:
-    existing = target.read_text(encoding="utf-8", errors="replace") if target.exists() else ""
+    existing = (
+        target.read_text(encoding="utf-8", errors="replace") if target.exists() else ""
+    )
     diff = unified_diff(
         existing.splitlines(),
         pending.splitlines(),

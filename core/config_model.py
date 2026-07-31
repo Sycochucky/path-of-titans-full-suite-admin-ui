@@ -8,6 +8,11 @@ from typing import Any
 
 
 SCHEMA_VERSION = 4
+PERSISTED_SECRET_KEYS = (
+    "auth_token",
+    "rcon_password",
+    "database_cache_password",
+)
 
 
 @dataclass
@@ -48,6 +53,13 @@ class ServerConfig:
     server_discord: str = ""
     max_players: int = 100
     server_map: str = "Gondwa"
+    server_allow_chat: bool = True
+    server_name_tags: bool = False
+    server_waystones: bool = True
+    server_home_caves: bool = True
+    server_well_rested_buff: bool = True
+    server_fish: bool = True
+    server_water_quality_system: bool = True
     battl_eye: bool = True
     fall_damage: bool = True
     growth: bool = True
@@ -63,11 +75,15 @@ class ServerConfig:
     in_combat_duration: int = 90
     global_chat: bool = False
     auto_restart: bool = False
+    server_dead_body_time: int = 0
+    server_respawn_time: int = 45
+    server_footprint_lifetime: int = 60
     start_time: int = 700
     dynamic_tod: bool = True
     day_length: int = 90
     night_length: int = 45
     max_group_size: int = 6
+    max_group_leader_communication_distance: int = 50000
     restrict_carn_group: bool = True
     restrict_herb_group: bool = True
     mods_text: str = ""
@@ -91,6 +107,8 @@ class ServerConfig:
     use_raw_ini: bool = False
     raw_game_ini: str = ""
     raw_gameusersettings_ini: str = ""
+    extra_igamesession_ini: str = ""
+    extra_igamemode_ini: str = ""
     service_name: str = "PathOfTitansServer"
     nssm_path: str = ""
     service_autostart: bool = True
@@ -110,6 +128,17 @@ class ServerConfig:
     log_filter: str = "All"
 
 
+def scrub_persisted_secrets(payload: dict[str, Any]) -> bool:
+    changed = False
+    for key in PERSISTED_SECRET_KEYS:
+        if key not in payload:
+            continue
+        if str(payload.get(key, "") or ""):
+            payload[key] = ""
+            changed = True
+    return changed
+
+
 def now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
@@ -119,14 +148,22 @@ def migrate_payload(payload: dict[str, Any]) -> dict[str, Any]:
     merged.update(payload or {})
     # v1/v0 had no schema version and often stored auth_token in plain text.
     merged["schema_version"] = SCHEMA_VERSION
-    merged["auth_token"] = ""
+    scrub_persisted_secrets(merged)
     if not merged.get("runtime_mode"):
         merged["runtime_mode"] = "Hybrid Safe"
     if "last_runtime_mode" not in merged:
         merged["last_runtime_mode"] = "manual"
-    if str(merged.get("unsafe_lock_policy", "")).strip() not in {"crash_gated", "immediate", "warn_only"}:
+    if str(merged.get("unsafe_lock_policy", "")).strip() not in {
+        "crash_gated",
+        "immediate",
+        "warn_only",
+    }:
         merged["unsafe_lock_policy"] = "crash_gated"
-    if str(merged.get("map_url_policy", "")).strip() not in {"crash_gated", "immediate", "warn_only"}:
+    if str(merged.get("map_url_policy", "")).strip() not in {
+        "crash_gated",
+        "immediate",
+        "warn_only",
+    }:
         merged["map_url_policy"] = "crash_gated"
     if str(merged.get("auto_heal_write_policy", "")).strip() not in {
         "write_once_backup_once",
@@ -137,7 +174,9 @@ def migrate_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(merged.get("mcrcon_auto_manage"), bool):
         merged["mcrcon_auto_manage"] = True
     try:
-        merged["database_cache_port"] = int(merged.get("database_cache_port", 6379) or 6379)
+        merged["database_cache_port"] = int(
+            merged.get("database_cache_port", 6379) or 6379
+        )
     except Exception:
         merged["database_cache_port"] = 6379
     try:
@@ -161,7 +200,7 @@ def load_state(path: Path) -> ServerConfig:
 def save_state(path: Path, cfg: ServerConfig) -> None:
     payload = asdict(cfg)
     payload["schema_version"] = SCHEMA_VERSION
-    payload["auth_token"] = ""
+    scrub_persisted_secrets(payload)
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 

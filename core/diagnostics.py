@@ -11,6 +11,9 @@ from core.file_writer import start_bat_needs_map_fix
 from core.security import is_probably_truncated_token, resolve_auth_token
 
 
+SUBPROCESS_TIMEOUT_SEC = 12
+
+
 @dataclass
 class DiagnosticResult:
     name: str
@@ -33,7 +36,13 @@ def run_diagnostics(cfg: ServerConfig) -> list[DiagnosticResult]:
         )
     )
     updater = install / "AlderonGamesCmd-Win64.exe"
-    server_exe = install / "PathOfTitans" / "Binaries" / "Win64" / "PathOfTitansServer-Win64-Shipping.exe"
+    server_exe = (
+        install
+        / "PathOfTitans"
+        / "Binaries"
+        / "Win64"
+        / "PathOfTitansServer-Win64-Shipping.exe"
+    )
     out.append(
         DiagnosticResult(
             "Updater executable",
@@ -116,7 +125,9 @@ def run_diagnostics(cfg: ServerConfig) -> list[DiagnosticResult]:
             "Restart time format",
             bool(re.match(r"^\d{2}:\d{2}$", cfg.restart_time)),
             cfg.restart_time,
-            severity="warn" if not bool(re.match(r"^\d{2}:\d{2}$", cfg.restart_time)) else "info",
+            severity="warn"
+            if not bool(re.match(r"^\d{2}:\d{2}$", cfg.restart_time))
+            else "info",
             remediation="Use HH:MM format for scheduled tasks.",
         )
     )
@@ -184,7 +195,13 @@ def run_diagnostics(cfg: ServerConfig) -> list[DiagnosticResult]:
 
 
 def check_port_usage(port: int, rcon_port: int) -> list[str]:
-    out = subprocess.check_output(["netstat", "-ano"], text=True, encoding="utf-8", errors="replace")
+    out = subprocess.check_output(
+        ["netstat", "-ano"],
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=SUBPROCESS_TIMEOUT_SEC,
+    )
     p1 = f":{port}"
     p2 = f":{rcon_port}"
     return [ln for ln in out.splitlines() if p1 in ln or p2 in ln]
@@ -205,6 +222,7 @@ def _check_service(name: str) -> DiagnosticResult:
             text=True,
             encoding="utf-8",
             errors="replace",
+            timeout=SUBPROCESS_TIMEOUT_SEC,
         )
         low = out.lower()
         if "running" in low:
@@ -240,6 +258,7 @@ def _check_firewall_port(port: int) -> DiagnosticResult:
             text=True,
             encoding="utf-8",
             errors="replace",
+            timeout=SUBPROCESS_TIMEOUT_SEC,
         )
         ok = f"LocalPort: {port}" in out or f"localport={port}" in out.lower()
         return DiagnosticResult(

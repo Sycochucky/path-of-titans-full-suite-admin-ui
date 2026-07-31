@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import json
 import shutil
-from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from core.config_model import SCHEMA_VERSION, ServerConfig
+from core.config_model import (
+    PERSISTED_SECRET_KEYS,
+    SCHEMA_VERSION,
+    migrate_payload,
+    scrub_persisted_secrets,
+)
 
 
 def _now_stamp() -> str:
@@ -15,23 +19,7 @@ def _now_stamp() -> str:
 
 
 def migrate_state(payload: dict[str, Any]) -> dict[str, Any]:
-    merged = asdict(ServerConfig())
-    merged.update(payload or {})
-    merged["schema_version"] = SCHEMA_VERSION
-    merged["auth_token"] = ""
-    if not merged.get("runtime_mode"):
-        merged["runtime_mode"] = "Hybrid Safe"
-    if str(merged.get("unsafe_lock_policy", "")).strip() not in {"crash_gated", "immediate", "warn_only"}:
-        merged["unsafe_lock_policy"] = "crash_gated"
-    if str(merged.get("map_url_policy", "")).strip() not in {"crash_gated", "immediate", "warn_only"}:
-        merged["map_url_policy"] = "crash_gated"
-    if str(merged.get("auto_heal_write_policy", "")).strip() not in {
-        "write_once_backup_once",
-        "write_each_backup_once",
-        "write_backup_each",
-    }:
-        merged["auto_heal_write_policy"] = "write_once_backup_once"
-    return merged
+    return migrate_payload(payload)
 
 
 def migrate_profile(payload: dict[str, Any]) -> dict[str, Any]:
@@ -50,16 +38,16 @@ def _scrub_file(path: Path) -> bool:
     except Exception:
         return False
     changed = False
-    if isinstance(payload, dict) and "config" in payload and isinstance(payload["config"], dict):
+    if (
+        isinstance(payload, dict)
+        and "config" in payload
+        and isinstance(payload["config"], dict)
+    ):
         cfg = payload["config"]
-        if cfg.get("auth_token"):
-            cfg["auth_token"] = ""
-            changed = True
+        changed = scrub_persisted_secrets(cfg) or changed
         cfg["schema_version"] = SCHEMA_VERSION
     elif isinstance(payload, dict):
-        if payload.get("auth_token"):
-            payload["auth_token"] = ""
-            changed = True
+        changed = scrub_persisted_secrets(payload) or changed
         payload["schema_version"] = SCHEMA_VERSION
     if changed:
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -81,12 +69,21 @@ def scrub_tokens_in_repo_profiles(
             payload = json.loads(target.read_text(encoding="utf-8"))
         except Exception:
             continue
-        has_token = False
-        if isinstance(payload, dict) and "config" in payload and isinstance(payload["config"], dict):
-            has_token = bool(payload["config"].get("auth_token"))
+        has_secret = False
+        if (
+            isinstance(payload, dict)
+            and "config" in payload
+            and isinstance(payload["config"], dict)
+        ):
+            has_secret = any(
+                bool(str(payload["config"].get(key, "") or ""))
+                for key in PERSISTED_SECRET_KEYS
+            )
         elif isinstance(payload, dict):
-            has_token = bool(payload.get("auth_token"))
-        if has_token:
+            has_secret = any(
+                bool(str(payload.get(key, "") or "")) for key in PERSISTED_SECRET_KEYS
+            )
+        if has_secret:
             changed_targets.append(target)
     if not changed_targets:
         return report

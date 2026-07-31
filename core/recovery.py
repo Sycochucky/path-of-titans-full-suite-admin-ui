@@ -9,6 +9,9 @@ import io
 from core.config_model import ServerConfig
 
 
+SUBPROCESS_TIMEOUT_SEC = 12
+
+
 class RecoveryManager:
     def terminate_conflicting_server_processes(self, install_dir: str) -> list[int]:
         install = str(Path(install_dir).resolve()).lower()
@@ -28,11 +31,11 @@ class RecoveryManager:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                timeout=SUBPROCESS_TIMEOUT_SEC,
             )
         except Exception:
             return []
         reader = csv.reader(io.StringIO(out))
-        saw_server_proc = False
         for row in reader:
             if len(row) < 2:
                 continue
@@ -40,7 +43,6 @@ class RecoveryManager:
             pid_text = row[1].strip().strip('"')
             if image != "pathoftitansserver-win64-shipping.exe":
                 continue
-            saw_server_proc = True
             if not pid_text.isdigit():
                 continue
             pid = int(pid_text)
@@ -58,6 +60,7 @@ class RecoveryManager:
                     text=True,
                     encoding="utf-8",
                     errors="replace",
+                    timeout=SUBPROCESS_TIMEOUT_SEC,
                 )
                 exe_path = ""
                 for line in cmdline.splitlines():
@@ -70,20 +73,11 @@ class RecoveryManager:
                         text=True,
                         encoding="utf-8",
                         errors="replace",
+                        timeout=SUBPROCESS_TIMEOUT_SEC,
                     )
                     killed.append(pid)
             except Exception:
                 continue
-        if saw_server_proc and not killed:
-            try:
-                subprocess.check_output(
-                    ["taskkill", "/F", "/IM", "PathOfTitansServer-Win64-Shipping.exe"],
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                )
-            except Exception:
-                pass
         return killed
 
     def cleanup_stale_lock_files(self, install_dir: str) -> list[Path]:
@@ -102,11 +96,16 @@ class RecoveryManager:
                 continue
         return removed
 
-    def pre_start_self_heal(self, install_dir: str, log: Callable[[str, str], None] | None = None) -> None:
+    def pre_start_self_heal(
+        self, install_dir: str, log: Callable[[str, str], None] | None = None
+    ) -> None:
         try:
             ids = self.terminate_conflicting_server_processes(install_dir)
             if ids and log:
-                log("warn", f"[self-heal] stopped conflicting server process IDs: {','.join(map(str, ids))}")
+                log(
+                    "warn",
+                    f"[self-heal] stopped conflicting server process IDs: {','.join(map(str, ids))}",
+                )
         except Exception as exc:
             if log:
                 log("warn", f"[self-heal] process cleanup skipped: {exc}")
@@ -127,7 +126,10 @@ class RecoveryManager:
             return "auth_failed"
         if "travel url invalid" in low:
             return "invalid_map_url"
-        if "unsafe shutdown file" in low or "failed to get a lock on the unsafeshutdown" in low:
+        if (
+            "unsafe shutdown file" in low
+            or "failed to get a lock on the unsafeshutdown" in low
+        ):
             return "unsafe_shutdown_lock"
         if "cannot find the file specified" in low or "winerror 2" in low:
             return "missing_executable"

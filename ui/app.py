@@ -18,10 +18,29 @@ import webbrowser
 
 import customtkinter as ctk
 
-from core.config_model import ConfigKeyDefinition, ProfileMetadata, SCHEMA_VERSION, ServerConfig, load_state, now_iso, save_state
-from core.command_builder import build_server_command, build_update_command, resolve_token_for_command
+from core.config_model import (
+    ConfigKeyDefinition,
+    ProfileMetadata,
+    ServerConfig,
+    load_state,
+    migrate_payload,
+    now_iso,
+    save_state,
+    scrub_persisted_secrets,
+)
+from core.command_builder import (
+    build_server_command,
+    build_update_command,
+    resolve_token_for_command,
+)
 from core.diagnostics import check_port_usage, run_diagnostics
-from core.database_manager import apply_guided_edit, backup_json_file, discover_local_json_records, inspect_remote_database_config, load_json_record
+from core.database_manager import (
+    apply_guided_edit,
+    backup_json_file,
+    discover_local_json_records,
+    inspect_remote_database_config,
+    load_json_record,
+)
 from core.file_writer import (
     build_start_bat,
     cfg_dir,
@@ -32,7 +51,16 @@ from core.file_writer import (
     write_all,
 )
 from core.health_monitor import HealthMonitor, HealthSnapshot
-from core.mod_catalog import ModCatalogEntry, catalog_categories, filter_entries, import_remote, load_local, resolve_enabled, save_local, validate_mod_id
+from core.mod_catalog import (
+    ModCatalogEntry,
+    catalog_categories,
+    filter_entries,
+    import_remote,
+    load_local,
+    resolve_enabled,
+    save_local,
+    validate_mod_id,
+)
 from core.mod_catalog import summarize_mod_issues
 from core.process_runner import ProcessRunner
 from core.recovery import RecoveryManager
@@ -49,7 +77,24 @@ from core.service_nssm import ServiceManager
 from core.startup_guard import StartupGuard, stable_payload_signature
 from core.state_migrations import scrub_tokens_in_repo_profiles
 from core.task_scheduler import TaskScheduler
-from core.ui_math import compute_slider_steps
+from core.ui_math import compute_slider_steps, expand_slider_bounds
+from ui.layout_helpers import compute_flow_columns, flow_grid_positions
+from ui.tab_names import (
+    ADVANCED_TAB_NAMES,
+    TAB_CONFIG_CATALOG,
+    TAB_DATABASE,
+    TAB_GAMEPLAY_RULES,
+    TAB_LOGS_EXPORT,
+    TAB_MODS,
+    TAB_OPERATIONS,
+    TAB_ORDER,
+    TAB_PROFILES_BACKUPS,
+    TAB_QUICK_START,
+    TAB_RAW_INI_STUDIO,
+    TAB_RCON,
+    TAB_RUNTIME_CONTROL,
+    TAB_SERVER_MANAGEMENT,
+)
 from ui.tabs import (
     build_database_tab,
     build_config_catalog_tab,
@@ -109,7 +154,9 @@ UI = {
     "error": "#ff6b6b",
 }
 
-UGC_INVALID_RE = re.compile(r"Invalid UGCDetails for Mod Id:\s*(UGC_[A-Za-z0-9_-]+)", re.IGNORECASE)
+UGC_INVALID_RE = re.compile(
+    r"Invalid UGCDetails for Mod Id:\s*(UGC_[A-Za-z0-9_-]+)", re.IGNORECASE
+)
 RCON_PRESET_COMMANDS = [
     "help",
     "listplayers",
@@ -132,7 +179,9 @@ class ActionError:
     detail: str = ""
 
 
-def choose_smart_start_path(service_running: bool, updater_exists: bool, server_exists: bool) -> str:
+def choose_smart_start_path(
+    service_running: bool, updater_exists: bool, server_exists: bool
+) -> str:
     if service_running:
         return "service_conflict"
     if not updater_exists or not server_exists:
@@ -145,7 +194,7 @@ class PotAdminApp(ctk.CTk):
         super().__init__()
         self.title("Path of Titans Full-Suite Admin UI")
         self.geometry("1400x900")
-        self.minsize(1200, 760)
+        self.minsize(620, 760)
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("dark-blue")
         self.configure(fg_color=UI["bg"])
@@ -155,7 +204,9 @@ class PotAdminApp(ctk.CTk):
         BACKUPS_DIR.mkdir(exist_ok=True)
         MOD_PROFILES_DIR.mkdir(exist_ok=True)
 
-        self.migration_report = scrub_tokens_in_repo_profiles(PROFILES_DIR, STATE_FILE, BACKUPS_DIR)
+        self.migration_report = scrub_tokens_in_repo_profiles(
+            PROFILES_DIR, STATE_FILE, BACKUPS_DIR
+        )
         self.cfg = load_state(STATE_FILE)
         self.catalog = self._load_catalog()
         self.mod_catalog_entries = load_local(MOD_CATALOG_FILE)
@@ -193,6 +244,9 @@ class PotAdminApp(ctk.CTk):
         self.action_summary_var = tk.StringVar(value="Ready.")
         self.action_why_var = tk.StringVar(value="")
         self.action_detail_var = tk.StringVar(value="")
+        self.quick_preflight_var = tk.StringVar(
+            value="Checklist: waiting for preflight"
+        )
         self.show_action_details_var = tk.BooleanVar(value=False)
         self.unavailable_mod_ids: set[str] = set()
         self.mod_issues_snapshot = "Unavailable Mods: none"
@@ -209,13 +263,17 @@ class PotAdminApp(ctk.CTk):
         self.db_file_menu = None
 
         self.log_history: list[tuple[str, str, str]] = []
-        self.runtime = RuntimeController(max_retries=int(self.cfg.auto_heal_max_retries or 2))
+        self.runtime = RuntimeController(
+            max_retries=int(self.cfg.auto_heal_max_retries or 2)
+        )
         self.recovery = RecoveryManager()
         self.startup_guard = StartupGuard()
         self._start_wait_token = 0
         self.scheduler = TaskScheduler()
         self.service = ServiceManager(self.cfg.nssm_path)
-        self.runner = ProcessRunner(self._on_process_log, self._on_process_status, self._on_process_exit)
+        self.runner = ProcessRunner(
+            self._on_process_log, self._on_process_status, self._on_process_exit
+        )
         self.health_monitor = HealthMonitor(
             self._on_health_snapshot,
             lambda: self.runner.pid,
@@ -251,7 +309,10 @@ class PotAdminApp(ctk.CTk):
                 "warn",
                 f"[migration] sanitized token fields in {len(self.migration_report['changed_files'])} file(s)",
             )
-            self.log("info", f"[migration] backup saved to {self.migration_report.get('backup_dir')}")
+            self.log(
+                "info",
+                f"[migration] backup saved to {self.migration_report.get('backup_dir')}",
+            )
 
     def _load_catalog(self) -> list[ConfigKeyDefinition]:
         if not CATALOG_FILE.exists():
@@ -267,12 +328,75 @@ class PotAdminApp(ctk.CTk):
             packs = {}
             for item in payload:
                 name = str(item.get("name", "")).strip()
-                mods = [str(x).strip() for x in (item.get("mods") or []) if str(x).strip()]
+                mods = [
+                    str(x).strip() for x in (item.get("mods") or []) if str(x).strip()
+                ]
                 if name:
                     packs[name] = mods
             return packs
         except Exception:
             return {}
+
+    def _bind_flow_grid(
+        self,
+        parent,
+        widgets: list,
+        min_item_width: int = 180,
+        max_columns: int = 6,
+        start_row: int = 0,
+    ) -> None:
+        last_cols = {"value": -1}
+
+        def render(_event=None):
+            width = max(parent.winfo_width(), parent.winfo_reqwidth())
+            cols = compute_flow_columns(width, min_item_width, max_columns)
+            if cols == last_cols["value"]:
+                return
+            last_cols["value"] = cols
+            for widget in widgets:
+                widget.grid_forget()
+            for idx, (row, col) in enumerate(flow_grid_positions(len(widgets), cols)):
+                widgets[idx].grid(
+                    row=start_row + row,
+                    column=col,
+                    sticky="ew",
+                    padx=4,
+                    pady=4,
+                )
+            for col in range(max_columns):
+                parent.grid_columnconfigure(col, weight=(1 if col < cols else 0))
+
+        parent.bind("<Configure>", render, add="+")
+        self.after(0, render)
+
+    def _bind_action_bar_layout(self, action_bar, detail_toggle) -> None:
+        compact = {"value": False}
+
+        def render(_event=None):
+            width = max(action_bar.winfo_width(), action_bar.winfo_reqwidth())
+            use_compact = width < 720
+            if use_compact == compact["value"]:
+                return
+            compact["value"] = use_compact
+            if use_compact:
+                detail_toggle.grid(
+                    row=1,
+                    column=0,
+                    sticky="w",
+                    padx=(10, 6),
+                    pady=(0, 8),
+                )
+            else:
+                detail_toggle.grid(
+                    row=0,
+                    column=1,
+                    sticky="e",
+                    padx=(6, 10),
+                    pady=8,
+                )
+
+        action_bar.bind("<Configure>", render, add="+")
+        self.after(0, render)
 
     def _build_shell(self) -> None:
         self.grid_columnconfigure(0, weight=1)
@@ -280,31 +404,92 @@ class PotAdminApp(ctk.CTk):
 
         top = ctk.CTkFrame(self, fg_color=UI["surface"], corner_radius=12)
         top.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
-        for i in range(15):
-            top.grid_columnconfigure(i, weight=0)
-        top.grid_columnconfigure(14, weight=1)
+        top.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(top, text="Mode", text_color=UI["muted"]).grid(row=0, column=0, padx=(12, 6), pady=10)
-        mode = ctk.CTkSegmentedButton(top, values=["Simple", "Advanced"], variable=self.mode_var, command=lambda _v: self._apply_mode())
-        mode.grid(row=0, column=1, padx=(0, 10))
-        ctk.CTkLabel(top, text="Template", text_color=UI["muted"]).grid(row=0, column=2, padx=(0, 6))
-        ctk.CTkOptionMenu(top, variable=self.template_var, values=list(HYBRID_TEMPLATES.keys()), button_color=UI["accent_2"]).grid(row=0, column=3, padx=(0, 8))
-        ctk.CTkButton(top, text="Apply Template", command=self.apply_template, fg_color=UI["accent_2"], hover_color="#2f89da").grid(row=0, column=4, padx=(0, 14))
-        ctk.CTkButton(top, text="Save Settings", command=self.save_settings, fg_color=UI["accent"], hover_color="#2f89da").grid(row=0, column=5, padx=(0, 14))
+        controls_row = ctk.CTkFrame(top, fg_color="transparent")
+        controls_row.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 2))
+        controls: list = []
 
-        self.status_token_label = ctk.CTkLabel(top, textvariable=self.status_token_var, text_color=UI["warn"])
-        self.status_token_label.grid(row=0, column=6, padx=(0, 10))
-        self.status_server_label = ctk.CTkLabel(top, textvariable=self.status_server_var, text_color=UI["muted"])
-        self.status_server_label.grid(row=0, column=7, padx=(0, 10))
-        self.status_service_label = ctk.CTkLabel(top, textvariable=self.status_service_var, text_color=UI["muted"])
-        self.status_service_label.grid(row=0, column=8, padx=(0, 10))
-        self.status_watchdog_label = ctk.CTkLabel(top, textvariable=self.status_watchdog_var, text_color=UI["muted"])
-        self.status_watchdog_label.grid(row=0, column=9, padx=(0, 10))
-        self.status_mode_lock_label = ctk.CTkLabel(top, textvariable=self.status_mode_lock_var, text_color=UI["muted"])
-        self.status_mode_lock_label.grid(row=0, column=10, padx=(0, 10))
-        self.status_recovery_label = ctk.CTkLabel(top, textvariable=self.status_recovery_var, text_color=UI["muted"])
-        self.status_recovery_label.grid(row=0, column=11, padx=(0, 10))
-        ctk.CTkLabel(top, textvariable=self.status_write_var, text_color=UI["muted"]).grid(row=0, column=12, padx=(0, 10))
+        mode_group = ctk.CTkFrame(controls_row, fg_color="transparent")
+        ctk.CTkLabel(mode_group, text="Mode", text_color=UI["muted"]).pack(
+            side="left", padx=(2, 6)
+        )
+        mode = ctk.CTkSegmentedButton(
+            mode_group,
+            values=["Simple", "Advanced"],
+            variable=self.mode_var,
+            command=lambda _v: self._apply_mode(),
+        )
+        mode.pack(side="left")
+        controls.append(mode_group)
+
+        template_group = ctk.CTkFrame(controls_row, fg_color="transparent")
+        ctk.CTkLabel(template_group, text="Template", text_color=UI["muted"]).pack(
+            side="left", padx=(2, 6)
+        )
+        ctk.CTkOptionMenu(
+            template_group,
+            variable=self.template_var,
+            values=list(HYBRID_TEMPLATES.keys()),
+            button_color=UI["accent_2"],
+        ).pack(side="left")
+        controls.append(template_group)
+
+        apply_btn = ctk.CTkButton(
+            controls_row,
+            text="Apply Template",
+            command=self.apply_template,
+            fg_color=UI["accent_2"],
+            hover_color="#2f89da",
+        )
+        controls.append(apply_btn)
+        save_btn = ctk.CTkButton(
+            controls_row,
+            text="Save Settings",
+            command=self.save_settings,
+            fg_color=UI["accent"],
+            hover_color="#2f89da",
+        )
+        controls.append(save_btn)
+        self._bind_flow_grid(controls_row, controls, min_item_width=260, max_columns=3)
+
+        status_row = ctk.CTkFrame(top, fg_color="transparent")
+        status_row.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 8))
+        statuses: list = []
+
+        self.status_token_label = ctk.CTkLabel(
+            status_row, textvariable=self.status_token_var, text_color=UI["warn"]
+        )
+        statuses.append(self.status_token_label)
+        self.status_server_label = ctk.CTkLabel(
+            status_row, textvariable=self.status_server_var, text_color=UI["muted"]
+        )
+        statuses.append(self.status_server_label)
+        self.status_service_label = ctk.CTkLabel(
+            status_row, textvariable=self.status_service_var, text_color=UI["muted"]
+        )
+        statuses.append(self.status_service_label)
+        self.status_watchdog_label = ctk.CTkLabel(
+            status_row, textvariable=self.status_watchdog_var, text_color=UI["muted"]
+        )
+        statuses.append(self.status_watchdog_label)
+        self.status_mode_lock_label = ctk.CTkLabel(
+            status_row,
+            textvariable=self.status_mode_lock_var,
+            text_color=UI["muted"],
+        )
+        statuses.append(self.status_mode_lock_label)
+        self.status_recovery_label = ctk.CTkLabel(
+            status_row, textvariable=self.status_recovery_var, text_color=UI["muted"]
+        )
+        statuses.append(self.status_recovery_label)
+        self.status_write_label = ctk.CTkLabel(
+            status_row,
+            textvariable=self.status_write_var,
+            text_color=UI["muted"],
+        )
+        statuses.append(self.status_write_label)
+        self._bind_flow_grid(status_row, statuses, min_item_width=170, max_columns=5)
 
         action_bar = ctk.CTkFrame(self, fg_color=UI["surface_alt"], corner_radius=10)
         action_bar.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
@@ -312,8 +497,12 @@ class PotAdminApp(ctk.CTk):
         action_bar.grid_columnconfigure(1, weight=0)
         text_col = ctk.CTkFrame(action_bar, fg_color="transparent")
         text_col.grid(row=0, column=0, sticky="ew", padx=(10, 6), pady=6)
-        ctk.CTkLabel(text_col, textvariable=self.action_summary_var, text_color=UI["text"]).pack(anchor="w")
-        ctk.CTkLabel(text_col, textvariable=self.action_why_var, text_color=UI["muted"]).pack(anchor="w")
+        ctk.CTkLabel(
+            text_col, textvariable=self.action_summary_var, text_color=UI["text"]
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            text_col, textvariable=self.action_why_var, text_color=UI["muted"]
+        ).pack(anchor="w")
         self.action_detail_label = ctk.CTkLabel(
             text_col,
             textvariable=self.action_detail_var,
@@ -321,46 +510,38 @@ class PotAdminApp(ctk.CTk):
             justify="left",
             wraplength=1200,
         )
-        ctk.CTkCheckBox(
+        detail_toggle = ctk.CTkCheckBox(
             action_bar,
             text="Show details",
             variable=self.show_action_details_var,
             command=self.toggle_action_details,
-        ).grid(row=0, column=1, sticky="e", padx=(6, 10), pady=8)
+        )
+        detail_toggle.grid(row=0, column=1, sticky="e", padx=(6, 10), pady=8)
+        self._bind_action_bar_layout(action_bar, detail_toggle)
         self.action_detail_label.pack_forget()
 
         self.tabs = ctk.CTkTabview(self)
         self.tabs.grid(row=2, column=0, sticky="nsew", padx=10, pady=(0, 10))
-        for name in [
-            "Quick Start",
-            "Runtime Control",
-            "Gameplay & Rules",
-            "Mods",
-            "Config Catalog",
-            "Raw INI Studio",
-            "Operations",
-            "Server Management",
-            "RCON",
-            "Database",
-            "Logs & Export",
-            "Profiles & Backups",
-        ]:
+        for name in TAB_ORDER:
             self.tabs.add(name)
-        build_quick_start_tab(self, self.tabs.tab("Quick Start"))
-        build_runtime_control_tab(self, self.tabs.tab("Runtime Control"))
-        build_gameplay_rules_tab(self, self.tabs.tab("Gameplay & Rules"))
-        build_mods_tab(self, self.tabs.tab("Mods"))
-        build_config_catalog_tab(self, self.tabs.tab("Config Catalog"))
-        build_raw_ini_tab(self, self.tabs.tab("Raw INI Studio"))
-        build_operations_tab(self, self.tabs.tab("Operations"))
-        build_server_management_tab(self, self.tabs.tab("Server Management"))
-        build_rcon_tab(self, self.tabs.tab("RCON"))
-        build_database_tab(self, self.tabs.tab("Database"))
-        build_logs_export_tab(self, self.tabs.tab("Logs & Export"))
-        build_profiles_backups_tab(self, self.tabs.tab("Profiles & Backups"))
+        build_quick_start_tab(self, self.tabs.tab(TAB_QUICK_START))
+        build_runtime_control_tab(self, self.tabs.tab(TAB_RUNTIME_CONTROL))
+        build_gameplay_rules_tab(self, self.tabs.tab(TAB_GAMEPLAY_RULES))
+        build_mods_tab(self, self.tabs.tab(TAB_MODS))
+        build_config_catalog_tab(self, self.tabs.tab(TAB_CONFIG_CATALOG))
+        build_raw_ini_tab(self, self.tabs.tab(TAB_RAW_INI_STUDIO))
+        build_operations_tab(self, self.tabs.tab(TAB_OPERATIONS))
+        build_server_management_tab(self, self.tabs.tab(TAB_SERVER_MANAGEMENT))
+        build_rcon_tab(self, self.tabs.tab(TAB_RCON))
+        build_database_tab(self, self.tabs.tab(TAB_DATABASE))
+        build_logs_export_tab(self, self.tabs.tab(TAB_LOGS_EXPORT))
+        build_profiles_backups_tab(self, self.tabs.tab(TAB_PROFILES_BACKUPS))
 
     def _init_log_tags(self) -> None:
-        boxes = [getattr(self, "app_log_box", None), getattr(self, "proc_log_box", None)]
+        boxes = [
+            getattr(self, "app_log_box", None),
+            getattr(self, "proc_log_box", None),
+        ]
         colors = {
             "info": UI["text"],
             "success": UI["accent"],
@@ -396,10 +577,14 @@ class PotAdminApp(ctk.CTk):
             else:
                 self.vars[key] = tk.StringVar(value=str(value))
 
-    def _row_entry(self, parent, label: str, key: str, show: str = "", multiline: bool = False) -> None:
+    def _row_entry(
+        self, parent, label: str, key: str, show: str = "", multiline: bool = False
+    ) -> None:
         row = ctk.CTkFrame(parent, fg_color="transparent")
         row.pack(fill="x", pady=4)
-        ctk.CTkLabel(row, text=label, width=210, anchor="w").pack(side="left", padx=(0, 8))
+        ctk.CTkLabel(row, text=label, width=210, anchor="w").pack(
+            side="left", padx=(0, 8)
+        )
         var = self.vars.get(key)
         if multiline:
             box = ctk.CTkTextbox(row, height=90)
@@ -413,58 +598,162 @@ class PotAdminApp(ctk.CTk):
     def _row_check(self, parent, label: str, key: str) -> None:
         row = ctk.CTkFrame(parent, fg_color="transparent")
         row.pack(fill="x", pady=3)
-        ctk.CTkCheckBox(row, text=label, variable=self.vars[key], onvalue=True, offvalue=False).pack(anchor="w")
+        ctk.CTkCheckBox(
+            row, text=label, variable=self.vars[key], onvalue=True, offvalue=False
+        ).pack(anchor="w")
 
     def _row_dropdown(self, parent, label: str, key: str, values: list[str]) -> None:
         row = ctk.CTkFrame(parent, fg_color="transparent")
         row.pack(fill="x", pady=4)
-        ctk.CTkLabel(row, text=label, width=210, anchor="w").pack(side="left", padx=(0, 8))
+        ctk.CTkLabel(row, text=label, width=210, anchor="w").pack(
+            side="left", padx=(0, 8)
+        )
         menu = ctk.CTkOptionMenu(row, variable=self.vars[key], values=values)
         menu.pack(anchor="w")
         self.catalog_widgets[key] = menu
 
-    def _row_slider(self, parent, label: str, key: str, minimum: float, maximum: float) -> None:
+    def _row_slider(
+        self, parent, label: str, key: str, minimum: float, maximum: float
+    ) -> None:
         row = ctk.CTkFrame(parent, fg_color="transparent")
         row.pack(fill="x", pady=4)
-        ctk.CTkLabel(row, text=label, width=210, anchor="w").pack(side="left", padx=(0, 8))
-        value_lbl = ctk.CTkLabel(row, text="")
-        value_lbl.pack(side="right", padx=(8, 0))
-        steps = compute_slider_steps(minimum, maximum)
-        slider = ctk.CTkSlider(row, from_=minimum, to=maximum, variable=self.vars[key], number_of_steps=steps)
+        ctk.CTkLabel(row, text=label, width=210, anchor="w").pack(
+            side="left", padx=(0, 8)
+        )
+        value_var = self.vars[key]
+        current_min = {"value": float(minimum)}
+        current_max = {"value": float(maximum)}
+        entry_var = tk.StringVar(value="")
+        entry = ctk.CTkEntry(row, width=90, textvariable=entry_var)
+        entry.pack(side="right", padx=(8, 0))
+        steps = compute_slider_steps(current_min["value"], current_max["value"])
+        slider = ctk.CTkSlider(
+            row,
+            from_=current_min["value"],
+            to=current_max["value"],
+            variable=value_var,
+            number_of_steps=steps,
+        )
         slider.pack(fill="x", expand=True)
 
-        def update_label(*_args):
-            val = self.vars[key].get()
-            value_lbl.configure(text=f"{val:.4g}" if isinstance(val, float) else str(val))
+        def _set_slider_bounds(value: float) -> None:
+            low, high = expand_slider_bounds(
+                current_min["value"],
+                current_max["value"],
+                value,
+            )
+            if low == current_min["value"] and high == current_max["value"]:
+                return
+            current_min["value"] = low
+            current_max["value"] = high
+            slider.configure(
+                from_=low,
+                to=high,
+                number_of_steps=compute_slider_steps(low, high),
+            )
 
-        self.vars[key].trace_add("write", update_label)
+        def _parse_entry_value(raw: str):
+            text = raw.strip()
+            if not text:
+                return None
+            try:
+                if isinstance(value_var, tk.IntVar):
+                    return int(float(text))
+                return float(text)
+            except Exception:
+                return None
+
+        def update_label(*_args):
+            val = value_var.get()
+            try:
+                numeric = float(val)
+            except Exception:
+                numeric = None
+            if numeric is not None:
+                _set_slider_bounds(numeric)
+            entry_var.set(f"{val:.4g}" if isinstance(val, float) else str(val))
+
+        def commit_entry(*_args):
+            parsed = _parse_entry_value(entry_var.get())
+            if parsed is None:
+                update_label()
+                return
+            value_var.set(parsed)
+
+        entry.bind("<Return>", commit_entry)
+        entry.bind("<FocusOut>", commit_entry)
+
+        value_var.trace_add("write", update_label)
         update_label()
         self.catalog_widgets[key] = slider
 
     def _render_catalog(self) -> None:
         for w in self.catalog_scroll.winfo_children():
             w.destroy()
-        search = (self.catalog_search_var.get().strip().lower() if hasattr(self, "catalog_search_var") else "")
+        search = (
+            self.catalog_search_var.get().strip().lower()
+            if hasattr(self, "catalog_search_var")
+            else ""
+        )
         grouped: dict[str, list[ConfigKeyDefinition]] = {}
         for item in self.catalog:
-            if search and search not in item.key.lower() and search not in item.label.lower() and search not in item.description.lower():
+            if (
+                search
+                and search not in item.key.lower()
+                and search not in item.label.lower()
+                and search not in item.description.lower()
+            ):
                 continue
             grouped.setdefault(item.section, []).append(item)
         for section, items in grouped.items():
-            header = ctk.CTkLabel(self.catalog_scroll, text=section, font=ctk.CTkFont(size=16, weight="bold"))
+            header = ctk.CTkLabel(
+                self.catalog_scroll,
+                text=section,
+                font=ctk.CTkFont(size=16, weight="bold"),
+            )
             header.pack(anchor="w", pady=(8, 4))
             for item in items:
                 if item.key not in self.vars:
                     continue
                 if item.key_type == "bool":
-                    self._row_check(self.catalog_scroll, f"{item.label}  ({item.key})", item.key)
+                    self._row_check(
+                        self.catalog_scroll, f"{item.label}  ({item.key})", item.key
+                    )
                 elif item.key_type == "enum":
-                    self._row_dropdown(self.catalog_scroll, f"{item.label}  ({item.key})", item.key, item.enum_values)
-                elif item.key_type in {"int", "float"} and item.min_value is not None and item.max_value is not None:
-                    self._row_slider(self.catalog_scroll, f"{item.label}  ({item.key})", item.key, float(item.min_value), float(item.max_value))
+                    self._row_dropdown(
+                        self.catalog_scroll,
+                        f"{item.label}  ({item.key})",
+                        item.key,
+                        item.enum_values,
+                    )
+                elif (
+                    item.key_type in {"int", "float"}
+                    and item.min_value is not None
+                    and item.max_value is not None
+                ):
+                    self._row_slider(
+                        self.catalog_scroll,
+                        f"{item.label}  ({item.key})",
+                        item.key,
+                        float(item.min_value),
+                        float(item.max_value),
+                    )
                 else:
-                    self._row_entry(self.catalog_scroll, f"{item.label}  ({item.key})", item.key)
-                ctk.CTkLabel(self.catalog_scroll, text=item.description, text_color="gray70").pack(anchor="w", padx=12, pady=(0, 4))
+                    self._row_entry(
+                        self.catalog_scroll,
+                        f"{item.label}  ({item.key})",
+                        item.key,
+                        multiline=item.key
+                        in {
+                            "motd_text",
+                            "rules_text",
+                            "extra_igamesession_ini",
+                            "extra_igamemode_ini",
+                        },
+                    )
+                ctk.CTkLabel(
+                    self.catalog_scroll, text=item.description, text_color="gray70"
+                ).pack(anchor="w", padx=12, pady=(0, 4))
 
     def _push_cfg_to_ui(self) -> None:
         for key, var in self.vars.items():
@@ -481,7 +770,12 @@ class PotAdminApp(ctk.CTk):
         self.raw_game_box.insert("1.0", self.cfg.raw_game_ini or "")
         self.raw_gus_box.delete("1.0", "end")
         self.raw_gus_box.insert("1.0", self.cfg.raw_gameusersettings_ini or "")
-        for key in ("motd_text", "rules_text"):
+        for key in (
+            "motd_text",
+            "rules_text",
+            "extra_igamesession_ini",
+            "extra_igamemode_ini",
+        ):
             widget = self.catalog_widgets.get(key)
             if isinstance(widget, ctk.CTkTextbox):
                 widget.delete("1.0", "end")
@@ -496,15 +790,23 @@ class PotAdminApp(ctk.CTk):
             setattr(self.cfg, key, var.get())
         ids = resolve_enabled(
             sorted(
-                set(parse_mod_ids(self.mods_box.get("1.0", "end"))) | {k for k, v in self.selected_mod_vars.items() if v.get()}
+                set(parse_mod_ids(self.mods_box.get("1.0", "end")))
+                | {k for k, v in self.selected_mod_vars.items() if v.get()}
             ),
             self.mod_catalog_entries,
             strict=False,
         )
         self.cfg.mods_text = ("\n".join(ids) + "\n") if ids else ""
         self.cfg.raw_game_ini = self.raw_game_box.get("1.0", "end").strip() + "\n"
-        self.cfg.raw_gameusersettings_ini = self.raw_gus_box.get("1.0", "end").strip() + "\n"
-        for key in ("motd_text", "rules_text"):
+        self.cfg.raw_gameusersettings_ini = (
+            self.raw_gus_box.get("1.0", "end").strip() + "\n"
+        )
+        for key in (
+            "motd_text",
+            "rules_text",
+            "extra_igamesession_ini",
+            "extra_igamemode_ini",
+        ):
             widget = self.catalog_widgets.get(key)
             if isinstance(widget, ctk.CTkTextbox):
                 value = widget.get("1.0", "end").strip()
@@ -517,7 +819,9 @@ class PotAdminApp(ctk.CTk):
     def _refresh_status(self) -> None:
         has_token = bool(resolve_auth_token(self.vars["auth_token"].get()))
         self.status_token_var.set("Token: Set" if has_token else "Token: Missing")
-        self.status_server_var.set(f"Server: {'Running' if self.runner.running else 'Stopped'}")
+        self.status_server_var.set(
+            f"Server: {'Running' if self.runner.running else 'Stopped'}"
+        )
         status = self.runtime.get_status()
         self.runtime_state_var.set(f"State: {status.state}")
         try:
@@ -533,9 +837,13 @@ class PotAdminApp(ctk.CTk):
         recovery_state = self.startup_guard.recovery_chip_state()
         self.status_recovery_var.set(f"Recovery: {recovery_state}")
         if self.status_token_label is not None:
-            self.status_token_label.configure(text_color=UI["accent"] if has_token else UI["warn"])
+            self.status_token_label.configure(
+                text_color=UI["accent"] if has_token else UI["warn"]
+            )
         if self.status_server_label is not None:
-            self.status_server_label.configure(text_color=UI["accent"] if self.runner.running else UI["muted"])
+            self.status_server_label.configure(
+                text_color=UI["accent"] if self.runner.running else UI["muted"]
+            )
         if self.status_service_label is not None:
             txt = self.status_service_var.get().lower()
             if "running" in txt:
@@ -559,7 +867,9 @@ class PotAdminApp(ctk.CTk):
                 color = UI["muted"]
             self.status_recovery_label.configure(text_color=color)
         try:
-            self.health_monitor.set_interval(float(self.vars["watchdog_interval_sec"].get()))
+            self.health_monitor.set_interval(
+                float(self.vars["watchdog_interval_sec"].get())
+            )
         except Exception:
             self.health_monitor.set_interval(6.0)
 
@@ -579,23 +889,24 @@ class PotAdminApp(ctk.CTk):
 
     def present_action_error(self, err: ActionError, source: str = "app") -> None:
         self._set_action_status(err.summary, err.next_action, err.detail)
-        self.log("error", f"[{err.code}] {err.summary} -> {err.next_action}", source=source)
+        self.log(
+            "error", f"[{err.code}] {err.summary} -> {err.next_action}", source=source
+        )
         if err.detail:
             self.log("warn", f"[{err.code}] detail: {err.detail}", source=source)
 
     def _apply_mode(self) -> None:
         mode = self.mode_var.get().strip()
-        advanced_tabs = {"Raw INI Studio", "Service Manager", "Config Catalog", "Profiles & Backups"}
         try:
             buttons = self.tabs._segmented_button._buttons_dict  # type: ignore[attr-defined]
             for name, btn in buttons.items():
-                if name in advanced_tabs:
+                if name in ADVANCED_TAB_NAMES:
                     btn.configure(state=("disabled" if mode == "Simple" else "normal"))
         except Exception:
             pass
         if mode == "Simple":
-            if self.tabs.get() in advanced_tabs:
-                self.tabs.set("Quick Start")
+            if self.tabs.get() in ADVANCED_TAB_NAMES:
+                self.tabs.set(TAB_QUICK_START)
             self.log("info", "[ui] simple mode active")
         else:
             self.log("success", "[ui] advanced mode active")
@@ -643,23 +954,43 @@ class PotAdminApp(ctk.CTk):
         except Exception:
             return False
 
-    def _queue_start_when_stopped(self, delay_ms: int = 0, max_attempts: int = 20) -> None:
+    def _queue_start_when_stopped(
+        self, delay_ms: int = 0, max_attempts: int = 20
+    ) -> None:
         self._start_wait_token += 1
         token = self._start_wait_token
-        self._safe_after(delay_ms, lambda: self._start_when_stopped(token, 0, max_attempts))
+        self._safe_after(
+            delay_ms, lambda: self._start_when_stopped(token, 0, max_attempts)
+        )
 
-    def _start_when_stopped(self, token: int, attempt: int = 0, max_attempts: int = 20) -> None:
+    def _cancel_pending_start(self, reason: str = "") -> None:
+        self._start_wait_token += 1
+        if self.runtime.get_status().pending_start_after_update:
+            self.runtime.cancel_start_after_update()
+            suffix = f" ({reason})" if reason else ""
+            self.log("info", f"[runtime] cleared pending post-update start{suffix}")
+
+    def _start_when_stopped(
+        self, token: int, attempt: int = 0, max_attempts: int = 20
+    ) -> None:
         if self._closing:
             return
         if token != self._start_wait_token:
             return
         if self.runner.running:
             if attempt >= max_attempts:
-                self.log("error", "[runtime] start aborted: previous process did not stop in time")
-                self.runtime.transition("FAILED", "previous process did not stop before restart")
+                self.log(
+                    "error",
+                    "[runtime] start aborted: previous process did not stop in time",
+                )
+                self.runtime.transition(
+                    "FAILED", "previous process did not stop before restart"
+                )
                 self._start_wait_token += 1
                 return
-            self._safe_after(300, lambda: self._start_when_stopped(token, attempt + 1, max_attempts))
+            self._safe_after(
+                300, lambda: self._start_when_stopped(token, attempt + 1, max_attempts)
+            )
             return
         self._start_wait_token += 1
         self.start_server()
@@ -669,13 +1000,19 @@ class PotAdminApp(ctk.CTk):
             self._begin_auto_heal_run()
         self.startup_guard.clear_pending_recovery()
         if reason == "unsafe_shutdown_lock":
-            self.log("warn", "[auto-recovery] crash-gated unsafe lock recovery triggered after failed startup")
+            self.log(
+                "warn",
+                "[auto-recovery] crash-gated unsafe lock recovery triggered after failed startup",
+            )
             self.lock_recovery_attempted = True
             self.pre_start_self_heal()
             self._queue_start_when_stopped(500)
             return
         if reason == "invalid_map_url":
-            self.log("warn", "[auto-recovery] crash-gated map recovery triggered after failed startup")
+            self.log(
+                "warn",
+                "[auto-recovery] crash-gated map recovery triggered after failed startup",
+            )
             self._safe_after(200, self.recover_invalid_map_and_restart)
 
     def _policy_value(self, key: str, default: str) -> str:
@@ -688,7 +1025,9 @@ class PotAdminApp(ctk.CTk):
 
     def _begin_auto_heal_run(self) -> None:
         self.startup_guard.begin_heal_run()
-        self.log("info", f"[auto-heal] started run #{self.startup_guard.heal.heal_run_id}")
+        self.log(
+            "info", f"[auto-heal] started run #{self.startup_guard.heal.heal_run_id}"
+        )
 
     def _end_auto_heal_run(self, reason: str) -> None:
         if not self.startup_guard.heal.heal_active:
@@ -726,11 +1065,16 @@ class PotAdminApp(ctk.CTk):
             if bool(self.cfg.backup_on_write) and self.startup_guard.heal.backup_done:
                 self.log("info", "[auto-heal] backup already created for this run")
             if self._migrate_legacy_start_bat_if_needed():
-                self.log("info", "[auto-heal] migrated legacy Start.bat while using existing written config")
+                self.log(
+                    "info",
+                    "[auto-heal] migrated legacy Start.bat while using existing written config",
+                )
             return False
 
         self.write_files(skip_backup=not backup_enabled)
-        self.startup_guard.mark_write(signature, wrote=True, backup_performed=backup_enabled)
+        self.startup_guard.mark_write(
+            signature, wrote=True, backup_performed=backup_enabled
+        )
         if not backup_enabled and bool(self.cfg.backup_on_write):
             self.log("info", "[auto-heal] backup already created for this run")
         if reason:
@@ -753,21 +1097,29 @@ class PotAdminApp(ctk.CTk):
                 )
         actions = self.runtime.register_log_line(message)
         for action in actions:
-            if action.action == "recover_map" and self._policy_value("map_url_policy", "crash_gated") == "immediate":
+            if (
+                action.action == "recover_map"
+                and self._policy_value("map_url_policy", "crash_gated") == "immediate"
+            ):
                 self._safe_after(action.delay_ms, self.recover_invalid_map_and_restart)
 
         issue = self.recovery.detect_issue(message)
         guard_issue = ""
         is_server_stream = self.runner.kind == "server"
         if is_server_stream:
-            guard_issue, ready, new_issue, new_ready = self.startup_guard.observe_line(message)
+            guard_issue, ready, new_issue, new_ready = self.startup_guard.observe_line(
+                message
+            )
             if new_ready:
                 self.startup_guard.clear_pending_recovery()
                 self.map_recovery_attempted = False
                 self.lock_recovery_attempted = False
                 self.auto_recovery_attempted = False
                 self.auth_recovery_triggered = False
-                self.log("info", "[startup] READY observed; crash-gated warnings are suppressed for this attempt")
+                self.log(
+                    "info",
+                    "[startup] READY observed; crash-gated warnings are suppressed for this attempt",
+                )
                 self._set_action_status(
                     "Server reached READY state.",
                     "Startup succeeded and crash-gated warnings were suppressed.",
@@ -776,28 +1128,50 @@ class PotAdminApp(ctk.CTk):
             if new_issue and guard_issue == "unsafe_shutdown_lock":
                 pol = self._policy_value("unsafe_lock_policy", "crash_gated")
                 if pol == "crash_gated":
-                    self.log("warn", "[auto-recovery] unsafe lock signal captured; waiting for failed startup before recovery")
+                    self.log(
+                        "warn",
+                        "[auto-recovery] unsafe lock signal captured; waiting for failed startup before recovery",
+                    )
                 elif pol == "warn_only":
-                    self.log("warn", "[auto-recovery] unsafe lock warning observed (warn-only policy)")
+                    self.log(
+                        "warn",
+                        "[auto-recovery] unsafe lock warning observed (warn-only policy)",
+                    )
             if new_issue and guard_issue == "invalid_map_url":
                 pol = self._policy_value("map_url_policy", "crash_gated")
                 if pol == "crash_gated":
-                    ready_seen = bool(self.startup_guard.current_attempt and self.startup_guard.current_attempt.ready_seen)
+                    ready_seen = bool(
+                        self.startup_guard.current_attempt
+                        and self.startup_guard.current_attempt.ready_seen
+                    )
                     if not ready_seen and not self.map_recovery_attempted:
-                        self.log("warn", "[auto-recovery] invalid map signal detected during startup; applying immediate fallback once")
+                        self.log(
+                            "warn",
+                            "[auto-recovery] invalid map signal detected during startup; applying immediate fallback once",
+                        )
                         self._safe_after(400, self.recover_invalid_map_and_restart)
                     else:
-                        self.log("warn", "[auto-recovery] invalid map signal captured; waiting for failed startup before recovery")
+                        self.log(
+                            "warn",
+                            "[auto-recovery] invalid map signal captured; waiting for failed startup before recovery",
+                        )
                 elif pol == "warn_only":
-                    self.log("warn", "[auto-recovery] invalid map warning observed (warn-only policy)")
+                    self.log(
+                        "warn",
+                        "[auto-recovery] invalid map warning observed (warn-only policy)",
+                    )
 
         low = message.lower()
         if "authresult != success" in low and not self.auth_recovery_triggered:
             self.auth_recovery_triggered = True
             if self.runner.running:
-                self.runtime.mark_intentional_stop("stopping process after auth failure")
+                self.runtime.mark_intentional_stop(
+                    "stopping process after auth failure"
+                )
                 self.runner.stop(force=True, timeout_s=1.0)
-            self.runtime.transition("FAILED", "AuthResult != Success; runtime halted pending token rotation")
+            self.runtime.transition(
+                "FAILED", "AuthResult != Success; runtime halted pending token rotation"
+            )
             self._end_auto_heal_run("auth failed")
             self._safe_after(
                 0,
@@ -808,21 +1182,39 @@ class PotAdminApp(ctk.CTk):
             )
         unsafe_policy = self._policy_value("unsafe_lock_policy", "crash_gated")
         map_policy = self._policy_value("map_url_policy", "crash_gated")
-        if issue == "unsafe_shutdown_lock" and unsafe_policy == "immediate" and not self.lock_recovery_attempted:
+        if (
+            issue == "unsafe_shutdown_lock"
+            and unsafe_policy == "immediate"
+            and not self.lock_recovery_attempted
+        ):
             self.lock_recovery_attempted = True
-            self.log("warn", "[auto-recovery] unsafe shutdown lock conflict detected; running self-heal then restart")
+            self.log(
+                "warn",
+                "[auto-recovery] unsafe shutdown lock conflict detected; running self-heal then restart",
+            )
             self._safe_after(500, self.pre_start_self_heal)
             if self.runner.running:
-                self.runtime.mark_intentional_stop("stopping process for unsafe lock recovery")
+                self.runtime.mark_intentional_stop(
+                    "stopping process for unsafe lock recovery"
+                )
                 self.runner.stop(force=True, timeout_s=1.0)
             self._queue_start_when_stopped(1200)
-        if issue == "invalid_map_url" and map_policy == "immediate" and not self.map_recovery_attempted:
+        if (
+            issue == "invalid_map_url"
+            and map_policy == "immediate"
+            and not self.map_recovery_attempted
+        ):
             self._safe_after(600, self.recover_invalid_map_and_restart)
         if issue == "missing_executable" and not self.auto_recovery_attempted:
             self.auto_recovery_attempted = True
-            self.log("warn", "[auto-recovery] command missing; running updater repair and retrying start")
+            self.log(
+                "warn",
+                "[auto-recovery] command missing; running updater repair and retrying start",
+            )
             if self.runner.running:
-                self.runtime.mark_intentional_stop("stopping process for missing executable recovery")
+                self.runtime.mark_intentional_stop(
+                    "stopping process for missing executable recovery"
+                )
                 self.runner.stop(force=True, timeout_s=1.0)
             if not self.startup_guard.heal.heal_active:
                 self._begin_auto_heal_run()
@@ -864,16 +1256,26 @@ class PotAdminApp(ctk.CTk):
             if recovery_reason:
                 chosen_action = f"crash_gated:{recovery_reason}"
                 actions = [a for a in actions if a.action != "start"]
-                self._safe_after(0, lambda r=recovery_reason: self._apply_crash_gated_recovery(r))
+                self._safe_after(
+                    0, lambda r=recovery_reason: self._apply_crash_gated_recovery(r)
+                )
             elif actions:
                 chosen_action = ",".join(a.action for a in actions)
             summary = self.startup_guard.summarize_attempt(code, chosen_action)
             self.log("info", summary)
             if code == 0:
                 self._end_auto_heal_run("server exited cleanly")
-            elif not actions and not recovery_reason and self.runtime.get_status().state == "FAILED":
-                self._end_auto_heal_run("startup failed after retries")
-        elif kind == "update" and code != 0 and self.runtime.get_status().state == "FAILED":
+            elif (
+                not actions
+                and not recovery_reason
+                and self.runtime.get_status().state == "FAILED"
+            ):
+                self._end_auto_heal_run("startup failed")
+        elif (
+            kind == "update"
+            and code != 0
+            and self.runtime.get_status().state == "FAILED"
+        ):
             self._end_auto_heal_run("update failed after retries")
         self._safe_after(0, lambda: self._handle_runtime_actions(actions))
 
@@ -883,7 +1285,7 @@ class PotAdminApp(ctk.CTk):
             if action.reason:
                 self.log("warn", f"[runtime] {action.reason}")
             if action.action == "start":
-                self._safe_after(action.delay_ms, self.start_server)
+                self._queue_start_when_stopped(action.delay_ms)
             elif action.action == "update":
                 self._safe_after(action.delay_ms, self.run_update)
             elif action.action == "recover_map":
@@ -957,37 +1359,151 @@ class PotAdminApp(ctk.CTk):
         self.log("success", f"[quick-setup] prepared install directory: {install}")
         self._refresh_status()
 
-    def quick_setup(self) -> None:
+    def _set_quick_preflight_status(self, ok: bool, detail: str = "") -> None:
+        if ok:
+            self.quick_preflight_var.set("Checklist: ready")
+            if detail:
+                self.log("success", f"[quick-check] {detail}")
+            return
+        self.quick_preflight_var.set("Checklist: blocked")
+        if detail:
+            self.log("warn", f"[quick-check] {detail}")
+
+    def _quick_setup_preflight(
+        self,
+        require_token: bool,
+        action: str,
+        require_idle: bool = True,
+    ) -> bool:
+        self._pull_cfg_from_ui()
+        install_raw = str(self.vars["install_dir"].get()).strip() or r"D:\PoT-Server"
+        install = Path(install_raw)
+        self.vars["install_dir"].set(str(install))
+        guid = str(self.vars["server_guid"].get()).strip()
+        if not guid:
+            self.generate_guid()
+            guid = str(self.vars["server_guid"].get()).strip()
+            self._pull_cfg_from_ui()
+        if require_idle and self.runner.running:
+            self.present_action_error(
+                ActionError(
+                    code="runtime_busy",
+                    summary="Another process is already running.",
+                    next_action="Use Stop, then rerun Quick Setup.",
+                )
+            )
+            self._set_quick_preflight_status(False, "process already running")
+            return False
+        try:
+            install.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            self.present_action_error(
+                ActionError(
+                    code="install_dir_invalid",
+                    summary="Install directory is not writable.",
+                    next_action="Pick a writable install folder and retry.",
+                    detail=str(exc),
+                )
+            )
+            self._set_quick_preflight_status(False, "install directory not writable")
+            return False
+        try:
+            uuid.UUID(guid)
+        except Exception:
+            self.present_action_error(
+                ActionError(
+                    code="guid_invalid",
+                    summary="Server GUID is invalid.",
+                    next_action="Click Generate GUID, then retry.",
+                    detail=guid or "(empty)",
+                )
+            )
+            self._set_quick_preflight_status(False, "server GUID invalid")
+            return False
+        if require_token:
+            token = resolve_token_for_command(self.cfg.auth_token)
+            if not token:
+                self.present_action_error(
+                    ActionError(
+                        code="token_missing",
+                        summary="Auth token is missing.",
+                        next_action="Paste token and click Save Token To Env.",
+                    )
+                )
+                self._set_quick_preflight_status(False, "auth token missing")
+                return False
+            if is_probably_truncated_token(token):
+                self.present_action_error(
+                    ActionError(
+                        code="token_truncated",
+                        summary="Auth token appears truncated.",
+                        next_action="Re-save token via Save Token To Env.",
+                        detail="Detected AG_AUTH_TOKEN length 1023.",
+                    )
+                )
+                self._set_quick_preflight_status(False, "auth token appears truncated")
+                return False
+        allowed, reason = self.runtime.validate_mode_lock(
+            self.cfg.runtime_mode,
+            self._service_is_running(),
+            self.runner.running,
+            action,
+        )
+        if not allowed:
+            self.present_action_error(
+                ActionError(
+                    code="mode_lock",
+                    summary="Mode lock blocked quick setup.",
+                    next_action=reason,
+                )
+            )
+            self._set_quick_preflight_status(False, "mode lock blocked quick setup")
+            return False
+        self._set_action_status(
+            "Quick setup preflight passed.",
+            "Install path, GUID, runtime mode, and token checks are valid.",
+        )
+        self._set_quick_preflight_status(True)
+        return True
+
+    def run_setup_preflight(self) -> None:
+        self._quick_setup_preflight(
+            require_token=True, action="update", require_idle=True
+        )
+
+    def _quick_setup_install_flow(self, start_after_update: bool) -> None:
         self._quick_setup_prepare()
         self.write_files()
-        token = resolve_token_for_command(self.cfg.auth_token)
-        if not token:
-            self.present_action_error(
-                ActionError(
-                    code="token_missing",
-                    summary="Quick setup wrote files but token is missing.",
-                    next_action="Paste token and click Save Token To Env, then run Quick Setup + Install.",
-                )
+        if start_after_update:
+            self._set_action_status(
+                "Quick setup running install + start.",
+                "Updater will run, then server will start automatically.",
             )
-            return
-        if is_probably_truncated_token(token):
-            self.present_action_error(
-                ActionError(
-                    code="token_truncated",
-                    summary="Quick setup wrote files but token appears truncated.",
-                    next_action="Re-save token and rerun Quick Setup + Install.",
-                    detail="Detected AG_AUTH_TOKEN length 1023.",
-                )
+            self.runtime.request_start_after_update()
+        else:
+            self._set_action_status(
+                "Quick setup running installer/update.",
+                "Downloading/validating server files into selected install directory.",
             )
-            return
-        self._set_action_status(
-            "Quick setup running installer/update.",
-            "Downloading/validating server files into selected install directory.",
-        )
-        self.runtime.cancel_start_after_update()
+            self.runtime.cancel_start_after_update()
         self.run_update()
 
+    def quick_setup(self) -> None:
+        if not self._quick_setup_preflight(
+            require_token=True,
+            action="update",
+            require_idle=True,
+        ):
+            return
+        self._quick_setup_install_flow(start_after_update=False)
+
     def quick_setup_and_write(self) -> None:
+        if not self._quick_setup_preflight(
+            require_token=False,
+            action="write",
+            require_idle=False,
+        ):
+            return
         self._quick_setup_prepare()
         self.write_files()
         self._set_action_status(
@@ -996,34 +1512,22 @@ class PotAdminApp(ctk.CTk):
         )
 
     def quick_setup_install_and_start(self) -> None:
-        self._quick_setup_prepare()
-        self.write_files()
-        token = resolve_token_for_command(self.cfg.auth_token)
-        if not token:
-            self.present_action_error(
-                ActionError(
-                    code="token_missing",
-                    summary="Token is required for install + start.",
-                    next_action="Paste token and click Save Token To Env, then retry.",
-                )
-            )
+        if not self._quick_setup_preflight(
+            require_token=True,
+            action="update",
+            require_idle=True,
+        ):
             return
-        if is_probably_truncated_token(token):
-            self.present_action_error(
-                ActionError(
-                    code="token_truncated",
-                    summary="Token appears truncated.",
-                    next_action="Re-save token and retry Quick Setup + Install + Start.",
-                    detail="Detected AG_AUTH_TOKEN length 1023.",
-                )
-            )
+        self._quick_setup_install_flow(start_after_update=True)
+
+    def guided_setup_install_and_start(self) -> None:
+        if not self._quick_setup_preflight(
+            require_token=True,
+            action="update",
+            require_idle=True,
+        ):
             return
-        self._set_action_status(
-            "Quick setup running install + start.",
-            "Updater will run, then server will start automatically.",
-        )
-        self.runtime.request_start_after_update()
-        self.run_update()
+        self._quick_setup_install_flow(start_after_update=True)
 
     def auto_repair_and_start(self) -> None:
         self._pull_cfg_from_ui()
@@ -1084,8 +1588,16 @@ class PotAdminApp(ctk.CTk):
             return
         install = Path(self.cfg.install_dir)
         updater = install / "AlderonGamesCmd-Win64.exe"
-        server_exe = install / "PathOfTitans" / "Binaries" / "Win64" / "PathOfTitansServer-Win64-Shipping.exe"
-        decision = choose_smart_start_path(self._service_is_running(), updater.exists(), server_exe.exists())
+        server_exe = (
+            install
+            / "PathOfTitans"
+            / "Binaries"
+            / "Win64"
+            / "PathOfTitansServer-Win64-Shipping.exe"
+        )
+        decision = choose_smart_start_path(
+            self._service_is_running(), updater.exists(), server_exe.exists()
+        )
         if decision == "service_conflict":
             try:
                 ok = messagebox.askyesno(
@@ -1156,9 +1668,18 @@ class PotAdminApp(ctk.CTk):
     def run_update(self) -> None:
         self._pull_cfg_from_ui()
         if self.runner.running:
-            self.log("warn", "[update] another process is running; stop it first")
+            self.present_action_error(
+                ActionError(
+                    code="runtime_busy",
+                    summary="Update is blocked while another process is running.",
+                    next_action="Use Stop, then run Update again.",
+                )
+            )
             return
-        if self.runtime.get_status().pending_start_after_update and not self.startup_guard.heal.heal_active:
+        if (
+            self.runtime.get_status().pending_start_after_update
+            and not self.startup_guard.heal.heal_active
+        ):
             self._begin_auto_heal_run()
         token = resolve_token_for_command(self.cfg.auth_token)
         if not token:
@@ -1214,8 +1735,12 @@ class PotAdminApp(ctk.CTk):
             if self.ensure_updater_available():
                 retry_cmd = build_update_command(self.cfg, token, use_env_only=True)
                 try:
-                    self.runner.start(retry_cmd, Path(self.cfg.install_dir), "update", env=proc_env)
-                    self.log("success", "[update] auto-repair recovered missing command path")
+                    self.runner.start(
+                        retry_cmd, Path(self.cfg.install_dir), "update", env=proc_env
+                    )
+                    self.log(
+                        "success", "[update] auto-repair recovered missing command path"
+                    )
                     self._refresh_status()
                     return
                 except Exception as retry_exc:
@@ -1227,7 +1752,9 @@ class PotAdminApp(ctk.CTk):
                             detail=str(retry_exc),
                         )
                     )
-                    self.runtime.transition("FAILED", f"update retry launch failed: {retry_exc}")
+                    self.runtime.transition(
+                        "FAILED", f"update retry launch failed: {retry_exc}"
+                    )
                     self._end_auto_heal_run("update retry failed")
                     return
             self.present_action_error(
@@ -1256,7 +1783,13 @@ class PotAdminApp(ctk.CTk):
     def start_server(self) -> None:
         self._pull_cfg_from_ui()
         if self.runner.running:
-            self.log("warn", "[start] a process is already running")
+            self.present_action_error(
+                ActionError(
+                    code="runtime_busy",
+                    summary="Start is blocked while another process is running.",
+                    next_action="Use Stop or Restart instead.",
+                )
+            )
             return
         runtime_state = self.runtime.get_status().state
         if runtime_state in {"IDLE", "FAILED"}:
@@ -1308,14 +1841,23 @@ class PotAdminApp(ctk.CTk):
             self.log("warn", "[start] ServerMap was blank; defaulted to Gondwa")
         self._write_for_current_flow(reason="server launch flow")
         self.cfg.last_runtime_mode = "manual"
-        exe = Path(self.cfg.install_dir) / "PathOfTitans" / "Binaries" / "Win64" / "PathOfTitansServer-Win64-Shipping.exe"
+        exe = (
+            Path(self.cfg.install_dir)
+            / "PathOfTitans"
+            / "Binaries"
+            / "Win64"
+            / "PathOfTitansServer-Win64-Shipping.exe"
+        )
         if not exe.exists():
             if not self.auto_recovery_attempted:
                 self.auto_recovery_attempted = True
                 if not self.startup_guard.heal.heal_active:
                     self._begin_auto_heal_run()
                 self.runtime.request_start_after_update()
-                self.log("warn", f"[start] missing server executable, auto-running update: {exe}")
+                self.log(
+                    "warn",
+                    f"[start] missing server executable, auto-running update: {exe}",
+                )
                 self.run_update()
                 return
             messagebox.showerror(
@@ -1331,7 +1873,9 @@ class PotAdminApp(ctk.CTk):
                 )
             )
             self.auto_recovery_attempted = False
-            self.runtime.transition("FAILED", "server executable still missing after recovery")
+            self.runtime.transition(
+                "FAILED", "server executable still missing after recovery"
+            )
             self._end_auto_heal_run("server executable missing after recovery")
             return
         cmd = build_server_command(self.cfg, token, include_auth_arg=False)
@@ -1342,7 +1886,9 @@ class PotAdminApp(ctk.CTk):
             self.runner.start(cmd, Path(self.cfg.install_dir), "server", env=proc_env)
             self._schedule_startup_timeout_check()
         except FileNotFoundError as exc:
-            self.log("warn", f"[start] launch failed; attempting updater recovery: {exc}")
+            self.log(
+                "warn", f"[start] launch failed; attempting updater recovery: {exc}"
+            )
             if not self.auto_recovery_attempted:
                 self.auto_recovery_attempted = True
                 if not self.startup_guard.heal.heal_active:
@@ -1375,6 +1921,15 @@ class PotAdminApp(ctk.CTk):
         self._refresh_status()
 
     def stop_server(self) -> None:
+        self._cancel_pending_start("manual stop")
+        if not self.runner.running:
+            self.runtime.transition(
+                "IDLE", "stop requested while process already stopped"
+            )
+            self.startup_guard.clear_pending_recovery()
+            self._end_auto_heal_run("manual stop")
+            self._refresh_status()
+            return
         self.runtime.stop(self.cfg, force=False)
         self.runner.stop(force=False)
         self.recovery.cleanup_stale_lock_files(self.cfg.install_dir)
@@ -1383,13 +1938,39 @@ class PotAdminApp(ctk.CTk):
         self._refresh_status()
 
     def restart_server(self) -> None:
+        if not self.runner.running:
+            self.present_action_error(
+                ActionError(
+                    code="restart_not_running",
+                    summary="Server is not running.",
+                    next_action="Use Start to launch the server.",
+                )
+            )
+            return
+        if self.runner.kind != "server":
+            self.present_action_error(
+                ActionError(
+                    code="restart_blocked",
+                    summary="Restart is unavailable while updater is running.",
+                    next_action="Stop updater first, then use Start.",
+                )
+            )
+            return
+        self._cancel_pending_start("restart requested")
         self.runtime.restart(self.cfg)
-        self.stop_server()
+        self.runner.stop(force=False)
+        self.recovery.cleanup_stale_lock_files(self.cfg.install_dir)
+        self.startup_guard.clear_pending_recovery()
+        self._end_auto_heal_run("manual restart")
         self._queue_start_when_stopped(1400)
+        self._refresh_status()
 
     def recover_invalid_map_and_restart(self) -> None:
         if self.map_recovery_attempted:
-            self.log("error", "[auto-recovery] invalid map recovery already attempted; not retrying again")
+            self.log(
+                "error",
+                "[auto-recovery] invalid map recovery already attempted; not retrying again",
+            )
             self.runtime.transition("FAILED", "invalid map recovery limit reached")
             self._end_auto_heal_run("invalid map recovery limit reached")
             return
@@ -1402,13 +1983,18 @@ class PotAdminApp(ctk.CTk):
         self._pull_cfg_from_ui()
         self.cfg.server_map = fallback
         self._write_for_current_flow(reason="map recovery")
-        self.runtime.transition("SELF_HEAL", f"invalid map URL auto-fix applied: {current or '(blank)'} -> {fallback}")
+        self.runtime.transition(
+            "SELF_HEAL",
+            f"invalid map URL auto-fix applied: {current or '(blank)'} -> {fallback}",
+        )
         self.log(
             "warn",
             f"[auto-recovery] invalid map URL detected; fallback map set to {fallback} and restarting",
         )
         if self.runner.running:
-            self.runtime.mark_intentional_stop("stopping process for map recovery restart")
+            self.runtime.mark_intentional_stop(
+                "stopping process for map recovery restart"
+            )
             self.runner.stop(force=True, timeout_s=1.0)
         self._queue_start_when_stopped(800)
 
@@ -1462,8 +2048,14 @@ class PotAdminApp(ctk.CTk):
 
     def _startup_timeout_check(self) -> None:
         status = self.runtime.get_status()
-        if status.state in {"STARTING", "PRECHECK", "SELF_HEAL"} and self.runner.running:
-            self.log("warn", f"[watchdog] startup timeout reached in state {status.state}; forcing restart path")
+        if (
+            status.state in {"STARTING", "PRECHECK", "SELF_HEAL"}
+            and self.runner.running
+        ):
+            self.log(
+                "warn",
+                f"[watchdog] startup timeout reached in state {status.state}; forcing restart path",
+            )
             self.runner.stop(force=True, timeout_s=1.0)
 
     def run_diagnostics_ui(self) -> None:
@@ -1505,18 +2097,55 @@ class PotAdminApp(ctk.CTk):
     def install_firewall_rules(self) -> None:
         self._pull_cfg_from_ui()
         cmds = [
-            ["netsh", "advfirewall", "firewall", "add", "rule", f"name=PoT UDP {self.cfg.port}", "dir=in", "action=allow", "protocol=UDP", f"localport={self.cfg.port}"],
-            ["netsh", "advfirewall", "firewall", "add", "rule", f"name=PoT TCP {self.cfg.port}", "dir=in", "action=allow", "protocol=TCP", f"localport={self.cfg.port}"],
-            ["netsh", "advfirewall", "firewall", "add", "rule", f"name=PoT RCON {self.cfg.rcon_port}", "dir=in", "action=allow", "protocol=TCP", f"localport={self.cfg.rcon_port}"],
+            [
+                "netsh",
+                "advfirewall",
+                "firewall",
+                "add",
+                "rule",
+                f"name=PoT UDP {self.cfg.port}",
+                "dir=in",
+                "action=allow",
+                "protocol=UDP",
+                f"localport={self.cfg.port}",
+            ],
+            [
+                "netsh",
+                "advfirewall",
+                "firewall",
+                "add",
+                "rule",
+                f"name=PoT TCP {self.cfg.port}",
+                "dir=in",
+                "action=allow",
+                "protocol=TCP",
+                f"localport={self.cfg.port}",
+            ],
+            [
+                "netsh",
+                "advfirewall",
+                "firewall",
+                "add",
+                "rule",
+                f"name=PoT RCON {self.cfg.rcon_port}",
+                "dir=in",
+                "action=allow",
+                "protocol=TCP",
+                f"localport={self.cfg.rcon_port}",
+            ],
         ]
         for cmd in cmds:
             try:
-                out = subprocess.check_output(cmd, text=True, encoding="utf-8", errors="replace")
+                out = subprocess.check_output(
+                    cmd, text=True, encoding="utf-8", errors="replace"
+                )
                 self.log("success", f"[firewall] {' '.join(cmd)}")
                 if out.strip():
                     self.log("info", out.strip())
             except subprocess.CalledProcessError as exc:
-                self.log("error", f"[firewall] failed {exc.returncode}: {' '.join(cmd)}")
+                self.log(
+                    "error", f"[firewall] failed {exc.returncode}: {' '.join(cmd)}"
+                )
 
     def check_ports_ui(self) -> None:
         self._pull_cfg_from_ui()
@@ -1624,7 +2253,9 @@ class PotAdminApp(ctk.CTk):
             if result.returncode == 0:
                 self.log("success", f"[rcon] command ok: {command}")
             else:
-                self.log("error", f"[rcon] command failed ({result.returncode}): {command}")
+                self.log(
+                    "error", f"[rcon] command failed ({result.returncode}): {command}"
+                )
         except Exception as exc:
             self.log("error", f"[rcon] command failed: {exc}")
             self._append_rcon_output(f"[error] {exc}\n")
@@ -1651,7 +2282,9 @@ class PotAdminApp(ctk.CTk):
         self._pull_cfg_from_ui()
         self.db_local_files = discover_local_json_records(self.cfg.install_dir)
         self._refresh_db_file_menu()
-        self._append_db_output(f"[scan] found {len(self.db_local_files)} json file(s)\n")
+        self._append_db_output(
+            f"[scan] found {len(self.db_local_files)} json file(s)\n"
+        )
         self.log("info", f"[db] local scan found {len(self.db_local_files)} file(s)")
 
     def db_load_record(self) -> None:
@@ -1738,7 +2371,9 @@ class PotAdminApp(ctk.CTk):
     def create_nightly_backup_task(self) -> None:
         self._pull_cfg_from_ui()
         try:
-            out = self.scheduler.create_nightly_backup_task(self.cfg.install_dir, "03:00")
+            out = self.scheduler.create_nightly_backup_task(
+                self.cfg.install_dir, "03:00"
+            )
             self.log("success", "[task] nightly backup task created")
             if out.strip():
                 self.log("info", out.strip())
@@ -1748,7 +2383,9 @@ class PotAdminApp(ctk.CTk):
     def create_weekly_update_task(self) -> None:
         self._pull_cfg_from_ui()
         try:
-            out = self.scheduler.create_weekly_update_task(self.cfg.install_dir, "SUN", "04:00")
+            out = self.scheduler.create_weekly_update_task(
+                self.cfg.install_dir, "SUN", "04:00"
+            )
             self.log("success", "[task] weekly update task created")
             if out.strip():
                 self.log("info", out.strip())
@@ -1780,22 +2417,36 @@ class PotAdminApp(ctk.CTk):
             self.log("warn", "[service] nssm not found")
         try:
             svc = self.service.status_details(self.cfg.service_name)
-            self.log("success", f"[service] {self.cfg.service_name} state={svc.state} startup={svc.startup_type or '-'}")
+            self.log(
+                "success",
+                f"[service] {self.cfg.service_name} state={svc.state} startup={svc.startup_type or '-'}",
+            )
         except FileNotFoundError:
             self.log("warn", f"[service] {self.cfg.service_name} is not installed")
         except Exception as exc:
             self.log("warn", f"[service] status scan failed: {exc}")
         if required:
-            self._set_action_status("Service mode detected.", "Install service if not present, then use Start Service.")
+            self._set_action_status(
+                "Service mode detected.",
+                "Install service if not present, then use Start Service.",
+            )
         else:
-            self._set_action_status("Service scan complete.", "Runtime mode does not currently require service install.")
+            self._set_action_status(
+                "Service scan complete.",
+                "Runtime mode does not currently require service install.",
+            )
 
     def install_service_if_needed(self, source: str = "manual") -> None:
         self._pull_cfg_from_ui()
         if not self._service_install_required_for_current_mode():
-            self.log("info", "[service] install-if-needed skipped (mode not service-driven)")
+            self.log(
+                "info", "[service] install-if-needed skipped (mode not service-driven)"
+            )
             if source != "quick-setup":
-                self._set_action_status("Service install not required.", "Current runtime mode does not require service install.")
+                self._set_action_status(
+                    "Service install not required.",
+                    "Current runtime mode does not require service install.",
+                )
             return
         try:
             svc = self.service.status_details(self.cfg.service_name)
@@ -1841,7 +2492,11 @@ class PotAdminApp(ctk.CTk):
         )
         if not allowed:
             self.present_action_error(
-                ActionError(code="mode_lock", summary="Mode lock blocked service install.", next_action=reason)
+                ActionError(
+                    code="mode_lock",
+                    summary="Mode lock blocked service install.",
+                    next_action=reason,
+                )
             )
             return
         try:
@@ -1864,11 +2519,15 @@ class PotAdminApp(ctk.CTk):
                 try:
                     found = self.service.ensure_nssm(self.cfg.install_dir)
                 except Exception as bootstrap_exc:
-                    self.log("warn", f"[service] nssm bootstrap failed: {bootstrap_exc}")
+                    self.log(
+                        "warn", f"[service] nssm bootstrap failed: {bootstrap_exc}"
+                    )
             if found:
                 self.vars["nssm_path"].set(found)
                 self._pull_cfg_from_ui()
-                self.log("warn", f"[service] nssm auto-discovered, retrying install: {found}")
+                self.log(
+                    "warn", f"[service] nssm auto-discovered, retrying install: {found}"
+                )
                 try:
                     out = self.service.install_service(self.cfg)
                     self.log("success", "[service] installed")
@@ -1907,7 +2566,9 @@ class PotAdminApp(ctk.CTk):
     def remove_service(self) -> None:
         self._service_cmd("remove_service", "removed")
 
-    def _service_cmd(self, method: str, label: str, action: str = "service_control") -> None:
+    def _service_cmd(
+        self, method: str, label: str, action: str = "service_control"
+    ) -> None:
         self._pull_cfg_from_ui()
         self.service.nssm_path = str(self.cfg.nssm_path)
         if method != "status_service" and not self.service.is_elevated():
@@ -1927,9 +2588,17 @@ class PotAdminApp(ctk.CTk):
             self.runner.running,
             action,
         )
-        if not allowed and method in {"start_service", "restart_service", "install_service"}:
+        if not allowed and method in {
+            "start_service",
+            "restart_service",
+            "install_service",
+        }:
             self.present_action_error(
-                ActionError(code="mode_lock", summary="Mode lock blocked service action.", next_action=reason)
+                ActionError(
+                    code="mode_lock",
+                    summary="Mode lock blocked service action.",
+                    next_action=reason,
+                )
             )
             return
         try:
@@ -1954,7 +2623,9 @@ class PotAdminApp(ctk.CTk):
                 try:
                     found = self.service.ensure_nssm(self.cfg.install_dir)
                 except Exception as bootstrap_exc:
-                    self.log("warn", f"[service] nssm bootstrap failed: {bootstrap_exc}")
+                    self.log(
+                        "warn", f"[service] nssm bootstrap failed: {bootstrap_exc}"
+                    )
             if found:
                 self.vars["nssm_path"].set(found)
                 self._pull_cfg_from_ui()
@@ -2016,7 +2687,9 @@ class PotAdminApp(ctk.CTk):
                 exe = str(Path(sys.executable))
                 script = str(Path(sys.argv[0]).resolve())
                 params = subprocess.list2cmdline([script, *sys.argv[1:]])
-            rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, str(Path.cwd()), 1)
+            rc = ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", exe, params, str(Path.cwd()), 1
+            )
             return int(rc) > 32
         except Exception as exc:
             self.log("error", f"[service] elevation launch failed: {exc}")
@@ -2034,10 +2707,18 @@ class PotAdminApp(ctk.CTk):
 
     def validate_and_fix_mods(self) -> None:
         ids = parse_mod_ids(self.mods_box.get("1.0", "end"))
-        summary = summarize_mod_issues(ids, catalog=self.mod_catalog_entries, unavailable_ids=list(self.unavailable_mod_ids))
-        normalized = resolve_enabled(summary.valid_ids, self.mod_catalog_entries, strict=False)
+        summary = summarize_mod_issues(
+            ids,
+            catalog=self.mod_catalog_entries,
+            unavailable_ids=list(self.unavailable_mod_ids),
+        )
+        normalized = resolve_enabled(
+            summary.valid_ids, self.mod_catalog_entries, strict=False
+        )
         self.mods_box.delete("1.0", "end")
-        self.mods_box.insert("1.0", ("\n".join(normalized) + "\n") if normalized else "")
+        self.mods_box.insert(
+            "1.0", ("\n".join(normalized) + "\n") if normalized else ""
+        )
         self.sync_text_to_selected_mods()
         notes = []
         if summary.invalid_format:
@@ -2062,13 +2743,22 @@ class PotAdminApp(ctk.CTk):
                 "Mods validated and normalized.",
                 "No invalid/duplicate/unknown IDs found.",
             )
-        self.log("success", f"[mods] validate+fix completed ({len(normalized)} enabled)")
+        self.log(
+            "success", f"[mods] validate+fix completed ({len(normalized)} enabled)"
+        )
 
     def remove_unavailable_mods(self) -> None:
         if not self.unavailable_mod_ids:
-            self._set_action_status("No unavailable mods to remove.", "Server has not flagged invalid UGC IDs this run.")
+            self._set_action_status(
+                "No unavailable mods to remove.",
+                "Server has not flagged invalid UGC IDs this run.",
+            )
             return
-        ids = [x for x in parse_mod_ids(self.mods_box.get("1.0", "end")) if x not in self.unavailable_mod_ids]
+        ids = [
+            x
+            for x in parse_mod_ids(self.mods_box.get("1.0", "end"))
+            if x not in self.unavailable_mod_ids
+        ]
         ids = resolve_enabled(ids, self.mod_catalog_entries, strict=False)
         self.mods_box.delete("1.0", "end")
         self.mods_box.insert("1.0", ("\n".join(ids) + "\n") if ids else "")
@@ -2081,12 +2771,16 @@ class PotAdminApp(ctk.CTk):
             "Click Write Files to persist updated mod set.",
             f"removed_count={removed}",
         )
-        self.log("success", f"[mods] removed {removed} unavailable IDs from enabled list")
+        self.log(
+            "success", f"[mods] removed {removed} unavailable IDs from enabled list"
+        )
 
     def save_mod_profile(self) -> None:
         self.sync_selected_mods_to_text()
         name = (self.mod_profile_var.get().strip() or "default_mods").replace(" ", "_")
-        (MOD_PROFILES_DIR / f"{name}.txt").write_text(self.mods_box.get("1.0", "end").strip() + "\n", encoding="utf-8")
+        (MOD_PROFILES_DIR / f"{name}.txt").write_text(
+            self.mods_box.get("1.0", "end").strip() + "\n", encoding="utf-8"
+        )
         self._refresh_mod_profiles()
         self.mod_profile_var.set(name)
         self.log("success", f"[mods] saved profile {name}")
@@ -2104,12 +2798,21 @@ class PotAdminApp(ctk.CTk):
 
     def validate_mods(self) -> None:
         ids = parse_mod_ids(self.mods_box.get("1.0", "end"))
-        summary = summarize_mod_issues(ids, catalog=self.mod_catalog_entries, unavailable_ids=list(self.unavailable_mod_ids))
+        summary = summarize_mod_issues(
+            ids,
+            catalog=self.mod_catalog_entries,
+            unavailable_ids=list(self.unavailable_mod_ids),
+        )
         self.log(
             "info",
             f"[mods] valid={len(summary.valid_ids)} invalid={len(summary.invalid_format)} dup={len(summary.duplicate_ids)} unknown={len(summary.unknown_ids)} unavailable={len(summary.unavailable_ids)}",
         )
-        if summary.invalid_format or summary.duplicate_ids or summary.unknown_ids or summary.unavailable_ids:
+        if (
+            summary.invalid_format
+            or summary.duplicate_ids
+            or summary.unknown_ids
+            or summary.unavailable_ids
+        ):
             self.present_action_error(
                 ActionError(
                     code="mods_validation_warn",
@@ -2124,12 +2827,16 @@ class PotAdminApp(ctk.CTk):
                 )
             )
         else:
-            self._set_action_status("Mod validation passed.", "No invalid or duplicate mod IDs detected.")
+            self._set_action_status(
+                "Mod validation passed.", "No invalid or duplicate mod IDs detected."
+            )
 
     def fix_mod_list(self) -> None:
         self.sync_selected_mods_to_text()
         raw = self.mods_box.get("1.0", "end")
-        ids = resolve_enabled(parse_mod_ids(raw), self.mod_catalog_entries, strict=False)
+        ids = resolve_enabled(
+            parse_mod_ids(raw), self.mod_catalog_entries, strict=False
+        )
         normalized = "\n".join(ids) + ("\n" if ids else "")
         self.mods_box.delete("1.0", "end")
         self.mods_box.insert("1.0", normalized)
@@ -2151,11 +2858,23 @@ class PotAdminApp(ctk.CTk):
             self.log("warn" if "may" in n or "high" in n else "success", f"[mods] {n}")
 
     def refresh_mod_catalog_view(self) -> None:
-        query = (getattr(self, "mod_search_var", tk.StringVar(value="")).get() if hasattr(self, "mod_search_var") else "").strip()
-        category = (getattr(self, "mod_category_var", tk.StringVar(value="All")).get() if hasattr(self, "mod_category_var") else "All").strip()
-        self.mod_catalog_filtered = filter_entries(self.mod_catalog_entries, query=query, category=category)
+        query = (
+            getattr(self, "mod_search_var", tk.StringVar(value="")).get()
+            if hasattr(self, "mod_search_var")
+            else ""
+        ).strip()
+        category = (
+            getattr(self, "mod_category_var", tk.StringVar(value="All")).get()
+            if hasattr(self, "mod_category_var")
+            else "All"
+        ).strip()
+        self.mod_catalog_filtered = filter_entries(
+            self.mod_catalog_entries, query=query, category=category
+        )
         if hasattr(self, "mod_category_menu"):
-            self.mod_category_menu.configure(values=catalog_categories(self.mod_catalog_entries))
+            self.mod_category_menu.configure(
+                values=catalog_categories(self.mod_catalog_entries)
+            )
         if hasattr(self, "mod_pack_menu"):
             values = list(self.mod_pack_data.keys()) or ["Common Realistic PvP"]
             self.mod_pack_menu.configure(values=values)
@@ -2178,7 +2897,9 @@ class PotAdminApp(ctk.CTk):
                 variable=var,
                 command=lambda mod_id=entry.id: self._toggle_mod_selection(mod_id),
             ).pack(side="left", anchor="w")
-            ctk.CTkLabel(row, text=entry.category, text_color=UI["muted"]).pack(side="right", padx=(8, 0))
+            ctk.CTkLabel(row, text=entry.category, text_color=UI["muted"]).pack(
+                side="right", padx=(8, 0)
+            )
 
     def _toggle_mod_selection(self, mod_id: str) -> None:
         var = self.selected_mod_vars.get(mod_id)
@@ -2191,22 +2912,36 @@ class PotAdminApp(ctk.CTk):
         self.selected_mod_ids = {
             mod_id for mod_id, var in self.selected_mod_vars.items() if bool(var.get())
         }
-        ids = resolve_enabled(sorted(self.selected_mod_ids), self.mod_catalog_entries, strict=False)
+        ids = resolve_enabled(
+            sorted(self.selected_mod_ids), self.mod_catalog_entries, strict=False
+        )
         self.mods_box.delete("1.0", "end")
         self.mods_box.insert("1.0", ("\n".join(ids) + "\n") if ids else "")
         self.selected_mod_ids = set(ids)
         for mod_id, var in self.selected_mod_vars.items():
             var.set(mod_id in self.selected_mod_ids)
         self.log("info", f"[mods] synced {len(ids)} enabled mod IDs")
-        self._set_action_status("Browser selection synced to enabled IDs.", "Write Files to apply on next start.")
+        self._set_action_status(
+            "Browser selection synced to enabled IDs.",
+            "Write Files to apply on next start.",
+        )
 
     def sync_text_to_selected_mods(self) -> None:
-        ids = set(resolve_enabled(parse_mod_ids(self.mods_box.get("1.0", "end")), self.mod_catalog_entries, strict=False))
+        ids = set(
+            resolve_enabled(
+                parse_mod_ids(self.mods_box.get("1.0", "end")),
+                self.mod_catalog_entries,
+                strict=False,
+            )
+        )
         self.selected_mod_ids = ids
         for mod_id, var in self.selected_mod_vars.items():
             var.set(mod_id in ids)
         self.log("info", f"[mods] loaded {len(ids)} IDs into browser selection")
-        self._set_action_status("Browser selection loaded from Advanced Text Mode.", "Catalog selection remains canonical for normal flow.")
+        self._set_action_status(
+            "Browser selection loaded from Advanced Text Mode.",
+            "Catalog selection remains canonical for normal flow.",
+        )
 
     def apply_selected_mod_pack(self) -> None:
         name = self.mod_pack_var.get().strip()
@@ -2214,11 +2949,16 @@ class PotAdminApp(ctk.CTk):
         if not mods:
             self.log("warn", f"[mods] pack not found or empty: {name}")
             return
-        self.selected_mod_ids = set(resolve_enabled(mods, self.mod_catalog_entries, strict=False))
+        self.selected_mod_ids = set(
+            resolve_enabled(mods, self.mod_catalog_entries, strict=False)
+        )
         for mod_id, var in self.selected_mod_vars.items():
             var.set(mod_id in self.selected_mod_ids)
         self.sync_selected_mods_to_text()
-        self.log("success", f"[mods] applied pack: {name} ({len(self.selected_mod_ids)} mods)")
+        self.log(
+            "success",
+            f"[mods] applied pack: {name} ({len(self.selected_mod_ids)} mods)",
+        )
 
     def import_mod_catalog_from_url(self) -> None:
         url = simpledialog.askstring("Import Mod Catalog", "Paste remote JSON URL:")
@@ -2232,7 +2972,9 @@ class PotAdminApp(ctk.CTk):
         merged = {x.id: x for x in self.mod_catalog_entries}
         for item in entries:
             merged[item.id] = item
-        self.mod_catalog_entries = sorted(merged.values(), key=lambda x: (x.category.lower(), x.name.lower()))
+        self.mod_catalog_entries = sorted(
+            merged.values(), key=lambda x: (x.category.lower(), x.name.lower())
+        )
         self.vars["mod_catalog_url"].set(url.strip())
         self.refresh_mod_catalog_view()
         self.log("success", f"[mods] imported {len(entries)} entries from remote")
@@ -2263,14 +3005,22 @@ class PotAdminApp(ctk.CTk):
 
     def preview_config_diff(self) -> None:
         self._pull_cfg_from_ui()
-        game_pending = self.cfg.raw_game_ini if (self.cfg.use_raw_ini and self.cfg.raw_game_ini.strip()) else snapshot_payload(self.cfg)["Game.ini"]
-        gus_pending = self.cfg.raw_gameusersettings_ini if (self.cfg.use_raw_ini and self.cfg.raw_gameusersettings_ini.strip()) else snapshot_payload(self.cfg)["GameUserSettings.ini"]
+        game_pending = (
+            self.cfg.raw_game_ini
+            if (self.cfg.use_raw_ini and self.cfg.raw_game_ini.strip())
+            else snapshot_payload(self.cfg)["Game.ini"]
+        )
+        gus_pending = (
+            self.cfg.raw_gameusersettings_ini
+            if (self.cfg.use_raw_ini and self.cfg.raw_gameusersettings_ini.strip())
+            else snapshot_payload(self.cfg)["GameUserSettings.ini"]
+        )
         d1 = preview_diff(cfg_dir(self.cfg) / "Game.ini", game_pending)
         d2 = preview_diff(cfg_dir(self.cfg) / "GameUserSettings.ini", gus_pending)
         out = d1 + "\n\n" + d2
         self.ops_box.delete("1.0", "end")
         self.ops_box.insert("1.0", out if out.strip() else "No diff.\n")
-        self.tabs.set("Operations")
+        self.tabs.set(TAB_OPERATIONS)
         self.log("info", "[diff] preview generated")
 
     def save_profile(self) -> None:
@@ -2278,7 +3028,7 @@ class PotAdminApp(ctk.CTk):
         name = (self.profile_var.get().strip() or "default").replace(" ", "_")
         target = PROFILES_DIR / f"{name}.json"
         payload = vars(self.cfg).copy()
-        payload["auth_token"] = ""
+        scrub_persisted_secrets(payload)
         wrapped = {
             "metadata": vars(
                 ProfileMetadata(
@@ -2306,9 +3056,8 @@ class PotAdminApp(ctk.CTk):
             cfg_data = payload["config"]
         else:
             cfg_data = payload
-        cfg_data["schema_version"] = SCHEMA_VERSION
-        cfg_data["auth_token"] = ""
-        self.cfg = ServerConfig(**{**vars(ServerConfig()), **cfg_data})
+        cfg_data = migrate_payload(cfg_data)
+        self.cfg = ServerConfig(**cfg_data)
         self._bind_core_vars()
         self._push_cfg_to_ui()
         self._render_catalog()
@@ -2383,7 +3132,11 @@ class PotAdminApp(ctk.CTk):
 
     def prune_backups(self) -> None:
         self._pull_cfg_from_ui()
-        files = sorted(BACKUPS_DIR.glob("backup_*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+        files = sorted(
+            BACKUPS_DIR.glob("backup_*.zip"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
         keep_count = int(self.cfg.backup_retention_count or 12)
         max_age_days = int(self.cfg.backup_retention_days or 30)
         now = datetime.now().timestamp()
@@ -2430,15 +3183,28 @@ class PotAdminApp(ctk.CTk):
         tok, source = resolve_auth_token_with_source(self.vars["auth_token"].get())
         if tok:
             if is_probably_truncated_token(tok):
-                self.log("error", f"[token] AG_AUTH_TOKEN appears truncated (len=1023, source={source})")
-                self.log("warn", "[token] re-save token via Save Token To Env before update/start")
+                self.log(
+                    "error",
+                    f"[token] AG_AUTH_TOKEN appears truncated (len=1023, source={source})",
+                )
+                self.log(
+                    "warn",
+                    "[token] re-save token via Save Token To Env before update/start",
+                )
             elif len(tok) > 1023:
-                self.log("warn", f"[token] token is very long (len={len(tok)}, source={source}), but not a known truncation pattern")
+                self.log(
+                    "warn",
+                    f"[token] token is very long (len={len(tok)}, source={source}), but not a known truncation pattern",
+                )
                 self.runtime.unlock_auth()
-                self.log("success", f"[token] available, length={len(tok)}, source={source}")
+                self.log(
+                    "success", f"[token] available, length={len(tok)}, source={source}"
+                )
             else:
                 self.runtime.unlock_auth()
-                self.log("success", f"[token] available, length={len(tok)}, source={source}")
+                self.log(
+                    "success", f"[token] available, length={len(tok)}, source={source}"
+                )
         else:
             self.log("error", "[token] missing")
         self._refresh_status()
@@ -2449,6 +3215,16 @@ class PotAdminApp(ctk.CTk):
             self.log("info", "[token] opened hosting token page")
         except Exception as exc:
             self.log("error", f"[token] failed to open token page: {exc}")
+
+    def browse_install_dir(self) -> None:
+        current = str(self.vars["install_dir"].get()).strip() or r"D:\PoT-Server"
+        chosen = filedialog.askdirectory(initialdir=current, mustexist=False)
+        if not chosen:
+            return
+        self.vars["install_dir"].set(chosen)
+        self._pull_cfg_from_ui()
+        self._refresh_status()
+        self.log("success", f"[quick-start] install directory set to {chosen}")
 
     def open_install_folder(self) -> None:
         p = Path(self.vars["install_dir"].get().strip() or r"D:\PoT-Server")
@@ -2489,7 +3265,10 @@ class PotAdminApp(ctk.CTk):
         )
         if not path:
             return
-        text = "\n".join([f"[{lvl}][{src}] {msg}" for lvl, src, msg in self.log_history]) + "\n"
+        text = (
+            "\n".join([f"[{lvl}][{src}] {msg}" for lvl, src, msg in self.log_history])
+            + "\n"
+        )
         Path(path).write_text(text, encoding="utf-8")
         self.log("success", f"[logs] exported {path}")
 

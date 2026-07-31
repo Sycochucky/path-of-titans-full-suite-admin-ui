@@ -4,6 +4,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from pathlib import PurePosixPath
 import os
 import glob
 import tempfile
@@ -12,6 +13,9 @@ import zipfile
 import ctypes
 
 from core.config_model import ServerConfig
+
+
+SUBPROCESS_TIMEOUT_SEC = 15
 
 
 @dataclass
@@ -47,6 +51,7 @@ class ServiceManager:
                 errors="replace",
                 capture_output=True,
                 check=False,
+                timeout=SUBPROCESS_TIMEOUT_SEC,
             )
             if res.returncode != 0:
                 return ""
@@ -139,7 +144,7 @@ class ServiceManager:
                     zip_path = temp_path / "nssm.zip"
                     urllib.request.urlretrieve(zip_url, zip_path)
                     with zipfile.ZipFile(zip_path, "r") as zf:
-                        zf.extractall(temp_path / "extract")
+                        self._safe_extract_zip(zf, temp_path / "extract")
                     extracted = temp_path / "extract"
                     candidates = list(extracted.rglob("nssm.exe"))
                     if not candidates:
@@ -165,6 +170,20 @@ class ServiceManager:
             raise FileNotFoundError("nssm.exe not found")
         return path
 
+    def _safe_extract_zip(self, zf: zipfile.ZipFile, destination: Path) -> None:
+        dest_root = destination.resolve()
+        for info in zf.infolist():
+            name = str(info.filename or "")
+            parts = PurePosixPath(name).parts
+            if not name or name.startswith("/") or ".." in parts:
+                raise ValueError(f"Unsafe archive member path: {name}")
+            target = (destination / name).resolve()
+            if target != dest_root and not str(target).startswith(
+                str(dest_root) + os.sep
+            ):
+                raise ValueError(f"Archive path escapes destination: {name}")
+        zf.extractall(destination)
+
     def _decode_nssm_output(self, raw: bytes) -> str:
         if not raw:
             return ""
@@ -181,12 +200,19 @@ class ServiceManager:
 
     def _run_nssm(self, args: list[str], check: bool = True) -> str:
         cmd = [self._exe(), *args]
-        proc = subprocess.run(cmd, capture_output=True, check=False)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            check=False,
+            timeout=SUBPROCESS_TIMEOUT_SEC,
+        )
         out = self._decode_nssm_output((proc.stdout or b"") + (proc.stderr or b""))
         if check and proc.returncode != 0:
             low = out.lower()
             if "access is denied" in low:
-                raise PermissionError("NSSM access denied. Run the app as Administrator.")
+                raise PermissionError(
+                    "NSSM access denied. Run the app as Administrator."
+                )
             if "does not exist as an installed service" in low:
                 raise FileNotFoundError("Service is not installed.")
             raise subprocess.CalledProcessError(proc.returncode, cmd, output=out)
@@ -202,12 +228,20 @@ class ServiceManager:
 
     def install_service(self, cfg: ServerConfig) -> str:
         start_bat = str(Path(cfg.install_dir) / "Start.bat")
+        quoted_start_bat = f'"{start_bat}"'
         log_dir = Path(cfg.service_log_dir.strip() or (Path(cfg.install_dir) / "logs"))
         log_dir.mkdir(parents=True, exist_ok=True)
         cmds = [
-            ["install", cfg.service_name, "cmd.exe", "/c", start_bat],
+            ["install", cfg.service_name, "cmd.exe", "/c", quoted_start_bat],
             ["set", cfg.service_name, "AppDirectory", cfg.install_dir],
-            ["set", cfg.service_name, "Start", "SERVICE_AUTO_START" if cfg.service_autostart else "SERVICE_DEMAND_START"],
+            [
+                "set",
+                cfg.service_name,
+                "Start",
+                "SERVICE_AUTO_START"
+                if cfg.service_autostart
+                else "SERVICE_DEMAND_START",
+            ],
             ["set", cfg.service_name, "AppRestartDelay", "5000"],
             ["set", cfg.service_name, "AppStdout", str(log_dir / "service_stdout.log")],
             ["set", cfg.service_name, "AppStderr", str(log_dir / "service_stderr.log")],
@@ -252,6 +286,7 @@ class ServiceManager:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                timeout=SUBPROCESS_TIMEOUT_SEC,
             )
             for line in sc.splitlines():
                 if "START_TYPE" in line:
@@ -259,12 +294,19 @@ class ServiceManager:
                     break
         except Exception:
             startup = ""
-        return ServiceStatus(raw=raw, state=state, running=running, startup_type=startup)
+        return ServiceStatus(
+            raw=raw, state=state, running=running, startup_type=startup
+        )
 
-    def can_control_service(self, cfg: ServerConfig, manual_running: bool, action: str) -> tuple[bool, str]:
+    def can_control_service(
+        self, cfg: ServerConfig, manual_running: bool, action: str
+    ) -> tuple[bool, str]:
         mode = (cfg.runtime_mode or "Hybrid Safe").strip()
         if mode == "Manual Only":
             return False, "Runtime mode is Manual Only."
         if action in {"start", "restart", "install"} and manual_running:
-            return False, "Manual server process is running. Stop it before service actions."
+            return (
+                False,
+                "Manual server process is running. Stop it before service actions.",
+            )
         return True, ""

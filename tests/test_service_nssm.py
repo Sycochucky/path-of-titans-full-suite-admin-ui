@@ -1,4 +1,5 @@
 from pathlib import Path
+import zipfile
 
 from core.service_nssm import ServiceManager
 import subprocess
@@ -35,7 +36,11 @@ def test_ensure_nssm_uses_bootstrap_when_not_found(monkeypatch, tmp_path):
 
 def test_status_details_parses_utf16_style_nul_output(monkeypatch):
     sm = ServiceManager("")
-    monkeypatch.setattr(sm, "status_service", lambda _name: "S\x00E\x00R\x00V\x00I\x00C\x00E\x00_\x00S\x00T\x00O\x00P\x00P\x00E\x00D\x00")
+    monkeypatch.setattr(
+        sm,
+        "status_service",
+        lambda _name: "S\x00E\x00R\x00V\x00I\x00C\x00E\x00_\x00S\x00T\x00O\x00P\x00P\x00E\x00D\x00",
+    )
     monkeypatch.setattr("subprocess.check_output", lambda *args, **kwargs: "")
     status = sm.status_details("PathOfTitansServer")
     assert status.state == "STOPPED"
@@ -74,3 +79,16 @@ def test_run_nssm_maps_missing_service_to_not_found(monkeypatch):
         assert False, "expected FileNotFoundError"
     except FileNotFoundError:
         pass
+
+
+def test_safe_extract_zip_blocks_parent_traversal(tmp_path):
+    sm = ServiceManager("")
+    zip_path = tmp_path / "bad.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("../evil.txt", "x")
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        try:
+            sm._safe_extract_zip(zf, tmp_path / "extract")
+            assert False, "expected ValueError for unsafe archive member"
+        except ValueError:
+            pass
